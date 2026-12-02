@@ -15,6 +15,10 @@
   <img alt="License" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue">
 </p>
 
+<p align="center">
+  <img src="docs/app-screens.png" alt="ReviveTV phone app: home, Twitch and settings" width="900">
+</p>
+
 ---
 
 Plenty of TVs from around 2010 have a perfectly good panel but no usable apps: the built-in
