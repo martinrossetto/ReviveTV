@@ -1,0 +1,7 @@
+# Fallback YouTube channels
+# -------------------------
+# The YouTube section of the app shows the channels your account is subscribed to (connect it in
+# Settings > Account). If no account is connected, the app shows the channels listed here.
+# One link per line; lines starting with # are ignored. Example:
+#
+# https://www.youtube.com/@ChannelName

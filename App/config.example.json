@@ -1,0 +1,26 @@
+{
+  "_info": "Copy this file to config.json (Install.ps1 does it for you). Every entry is optional.",
+
+  "tv": "auto",
+  "_tv": "\"auto\" = find the TV on the network; or the address of its DLNA description, e.g. http://192.168.1.5:52323/dmr.xml",
+  "tvName": "",
+  "_tvName": "with more than one TV on the network: part of the name or model of the one to use (e.g. \"Bravia\")",
+
+  "httpPort": 8765,
+  "httpsPort": 8766,
+
+  "mediaDir": "Media",
+  "libraries": ["Movies", "TV Shows"],
+  "_mediaDir": "folder with your videos (relative to the project folder, or absolute) and the subfolders shown in the Library",
+
+  "locale": "en-GB",
+  "_locale": "language and region for dates, language names and preferred audio/subtitle language (e.g. \"en-US\", \"it-IT\", \"de-DE\")",
+  "twitchLanguages": ["EN"],
+  "_twitchLanguages": "languages of the streams shown in Twitch's \"Live now\" (e.g. [\"EN\", \"IT\"])",
+
+  "ffmpeg": "auto",
+  "ffprobe": "auto",
+  "ytdlp": "auto",
+  "node": "auto",
+  "_programs": "\"auto\" = the project's tools\\ folder, then the system PATH; or the full path of the .exe file"
+}

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0f13">
+  <title>Install ReviveTV</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    body { padding: 0 0 40px; }
+    .wrap { max-width: 620px; margin: 0 auto; padding: calc(env(safe-area-inset-top, 0px) + 20px) 18px 0; }
+    .hero { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+    .hero img { width: 64px; height: 64px; border-radius: 16px; }
+    .hero h1 { margin: 0; font-size: 22px; }
+    .hero p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
+    .seg { display: flex; gap: 6px; padding: 4px; border-radius: 12px; background: var(--panel); margin: 18px 0 14px; }
+    .seg button { flex: 1; padding: 10px; border-radius: 9px; font-weight: 650; color: var(--muted); }
+    .seg button.on { background: var(--panel-2); color: var(--text); }
+    ol { margin: 0; padding: 0; list-style: none; counter-reset: s; }
+    ol li { counter-increment: s; position: relative; padding: 14px 14px 14px 52px; margin-bottom: 10px; border-radius: var(--radius); background: var(--panel); }
+    ol li::before { content: counter(s); position: absolute; left: 14px; top: 13px; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 14px; }
+    ol li b { display: block; margin-bottom: 3px; }
+    ol li span { color: var(--muted); font-size: 14px; }
+    .btn { display: inline-block; margin-top: 10px; padding: 10px 16px; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 650; text-decoration: none; }
+    .btn.alt { background: var(--panel-2); color: var(--text); }
+    code { font-size: 13px; background: var(--panel-2); padding: 2px 6px; border-radius: 6px; word-break: break-all; }
+    .note { margin-top: 18px; padding: 14px; border-radius: var(--radius); border: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+    .note b { color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hero">
+      <img src="/icon-192.png" alt="">
+      <div><h1>Install ReviveTV</h1><p>A phone app to send videos to your TV.</p></div>
+    </div>
+    <p style="color:var(--muted);font-size:14px;margin:0">Installing it requires a secure connection (HTTPS). First your phone has to trust your PC's certificate: you only do this once.</p>
+
+    <div class="seg"><button data-os="android" class="on">Android</button><button data-os="ios">iPhone</button></div>
+
+    <ol id="android">
+      <li><b>Download the certificate</b><span>Tap it and, if Chrome asks, confirm the download.</span><br><a class="btn" href="/ca.crt">Download certificate</a></li>
+      <li><b>Install it as a "CA certificate"</b><span>Settings &rarr; Security and privacy &rarr; More security settings &rarr; Install from device storage &rarr; <b style="display:inline">CA certificate</b> &rarr; "Install anyway" &rarr; pick <code>ReviveTV-CA.crt</code>.<br>The path differs a little between brands: you can search for "CA certificate" in the Settings search bar.</span></li>
+      <li><b>Open the app over HTTPS in Chrome</b><span><code class="https-url"></code></span><br><a class="btn https-link" href="#">Open over HTTPS</a></li>
+      <li><b>Install</b><span>Chrome menu &#8942; &rarr; <b style="display:inline">Install app</b> (or "Add to Home screen" &rarr; Install).</span></li>
+    </ol>
+
+    <ol id="ios" hidden>
+      <li><b>Download the certificate with Safari</b><span>Tap it and choose "Allow".</span><br><a class="btn" href="/ca.crt">Download certificate</a></li>
+      <li><b>Install the profile</b><span>Settings &rarr; <b style="display:inline">Profile Downloaded</b> (at the top) &rarr; Install.</span></li>
+      <li><b>Enable full trust</b><span>Settings &rarr; General &rarr; About &rarr; Certificate Trust Settings &rarr; turn on <b style="display:inline">ReviveTV - local CA</b>.</span></li>
+      <li><b>Open the app over HTTPS in Safari</b><span><code class="https-url"></code></span><br><a class="btn https-link" href="#">Open over HTTPS</a></li>
+      <li><b>Add to Home Screen</b><span>Share button &rarr; <b style="display:inline">Add to Home Screen</b>.</span></li>
+    </ol>
+
+    <div class="note">
+      <b>Is it safe?</b> The certificate was created on your PC and can only vouch for <b>home network addresses</b> (192.168.x.x): your phone will reject it for any internet website. You can remove it at any time from your phone's certificate settings.
+    </div>
+    <p style="text-align:center;margin-top:18px"><a class="btn alt" href="/">Back to the app</a></p>
+  </div>
+  <script>
+    document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+      document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b));
+      document.getElementById('android').hidden = b.dataset.os !== 'android';
+      document.getElementById('ios').hidden = b.dataset.os !== 'ios';
+    });
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent)) document.querySelector('[data-os=ios]').click();
+    fetch('/api/info').then(r => r.json()).then(i => {
+      const url = `https://${i.ip}:${i.https || 8766}/`;
+      document.querySelectorAll('.https-url').forEach(e => e.textContent = url);
+      document.querySelectorAll('.https-link').forEach(e => e.href = url);
+    });
+  </script>
+</body>
+</html>

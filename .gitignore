@@ -1,0 +1,21 @@
+# --- Secrets and personal data: must never end up in the repository ---
+YouTube/cookies.txt
+App/certs/
+App/browser-profile/
+App/twitch-cookies.txt
+App/accounts.json
+App/settings.json
+App/history.json
+App/config.json
+
+# --- Videos, logs and cache ---
+Media/
+App/cache/
+*.log
+*.log.old
+*.tmp
+
+# --- Programs downloaded or compiled by Install.ps1 ---
+/tools/
+App/tools/*.exe
+YouTube/bin/
