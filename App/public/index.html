@@ -24,7 +24,8 @@
     <button class="mode" id="modeBtn" title="SmartTV: when nothing is playing, the TV shows the app's home screen instead of the TV channels">
       <span class="sw"><i></i></span><b id="modeLabel">TV</b>
     </button>
-    <span class="tv" id="tvState" title="TV status"><i></i><b>TV</b></span>
+    <button class="tv" id="tvState" title="TV" aria-label="Choose the TV"><i></i></button>
+    <button class="profile-btn" id="profileBtn" aria-label="Switch profile"></button>
     <button class="icon-btn" id="settingsBtn" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   </header>
   <a class="install-banner" id="installBanner" href="/install" hidden>
@@ -105,6 +106,8 @@
   </nav>
 
   <div class="toast" id="toast" hidden></div>
+  <div class="sheet" id="modal" hidden></div>
+  <div class="who" id="who" hidden></div>
   <script src="/app.js"></script>
 </body>
 </html>

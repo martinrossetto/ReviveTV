@@ -28,25 +28,23 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 [hidden] { display: none !important; }
 
 /* header */
-.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px; padding: calc(env(safe-area-inset-top, 0px) + 14px) 16px 14px; background: var(--bg); }
+.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 6px; padding: calc(env(safe-area-inset-top, 0px) + 14px) 16px 14px; background: var(--bg); }
 /* the bar stays solid and only fades below itself, so content never scrolls behind it */
 .top::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 28px; background: linear-gradient(var(--bg), rgba(14, 15, 19, 0)); pointer-events: none;
   opacity: 0; transition: opacity .2s; }
 /* the fade only appears once the page is scrolled: at rest it does not cover the top (e.g. the search bar) */
 .top.scrolled::after { opacity: 1; }
-.top h1 { flex: 1; margin: 0; font-size: 24px; font-weight: 750; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top h1 { flex: 1; margin: 0; font-size: clamp(19px, 5.6vw, 24px); font-weight: 750; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .back { margin-left: -8px; padding: 6px; border-radius: 50%; }
 .back svg { width: 26px; height: 26px; }
-.tv { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; background: var(--panel); font-size: 12px; color: var(--muted); }
-.tv i { width: 8px; height: 8px; border-radius: 50%; background: #555; }
+.tv { flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border-radius: 50%; background: var(--panel); }
+.tv i { width: 10px; height: 10px; border-radius: 50%; background: #555; }
 .tv.on i { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 .tv.play i { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .tv.err i { background: #e5484d; }
 
-/* narrow phones: the TV indicator becomes just a dot, so the title has room */
+/* narrow phones: the SmartTV switch shows just its toggle, so the title has room */
 @media (max-width: 430px) {
-  .tv b { display: none; }
-  .tv { padding: 12px; }
   .mode b { display: none; }
   .mode { padding: 6px; }
 }
@@ -281,3 +279,58 @@ input[type=range] { width: 100%; accent-color: var(--accent); height: 28px; }
   main { max-width: 1200px; margin: 0 auto; }
   .mini { max-width: 620px; margin: 0 auto; }
 }
+
+/* profiles ("Who's watching?") and TV picker */
+.profile-btn { flex: none; width: 36px; height: 36px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+.avatar { flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 750; font-size: 16px; }
+.avatar.big { width: 80px; height: 80px; border-radius: 20px; font-size: 36px; }
+.avatar.add { background: var(--panel-2); color: var(--muted); border: 2px dashed var(--line); }
+button.tv { cursor: pointer; }
+.who { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 24px; background: var(--bg); animation: fade .2s ease-out; }
+.who h2 { margin: 0; font-size: 26px; }
+.who-grid { display: grid; grid-template-columns: repeat(auto-fill, 92px); justify-content: center; gap: 20px 14px; width: 100%; max-width: 520px; }
+.who-grid button { display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; font-weight: 650; }
+.who-grid button span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-grid button:active .avatar { transform: scale(.94); }
+@keyframes fade { from { opacity: 0; } }
+#modal { z-index: 30; }
+.pf-form { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+.pf-top { display: flex; align-items: center; gap: 14px; }
+.pf-top .avatar.big { width: 56px; height: 56px; border-radius: 16px; font-size: 26px; }
+.field { flex: 1; min-width: 0; height: 46px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; font-size: 16px; outline: 0; }
+.field:focus { border-color: var(--accent); }
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; }
+.swatches button { width: 34px; height: 34px; border-radius: 50%; border: 3px solid transparent; }
+.swatches button.on { border-color: #fff; }
+.pf-form p { margin: 0; }
+.btn.danger { background: #3a1f24; color: #ff8a8f; }
+.pf-row .n { font-weight: 650; }
+.pf-row .d { text-align: right; }
+.pf-row .go { flex: none; font-size: 13px; color: var(--accent); font-weight: 650; }
+.tv-row { display: flex; align-items: center; }
+.tv-row + .tv-row { border-top: 1px solid var(--line); }
+.tv-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 14px 8px 14px 16px; text-align: left; color: var(--text); }
+.tv-pick .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #555; }
+.tv-pick .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.tv-pick .n { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tv-pick .n b, .tv-pick .n small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-pick .n small { color: var(--muted); font-size: 12px; }
+.tv-pick .chk { flex: none; padding: 3px 8px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 650; }
+.tv-row.on { background: rgba(124, 140, 255, .08); }
+.tv-act { flex: none; width: 40px; height: 40px; display: grid; place-items: center; color: var(--muted); }
+.tv-act svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#tvBox .acc-btns, #tvBoxM .acc-btns { margin-top: 10px; }
+.avatar.photo { background-size: cover; background-position: center; }
+.with-act { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sec-act { width: 32px; height: 32px; margin: -6px -4px -6px 0; display: grid; place-items: center; border-radius: 50%; color: var(--muted); }
+.sec-act svg { width: 18px; height: 18px; }
+.sec-act.busy svg { animation: spin .9s linear infinite; }
+.sec-act:active { background: var(--panel-2); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.sheet h2.with-act { margin-bottom: 12px; }
+.pf-photo { position: relative; flex: none; cursor: pointer; }
+.pf-cam { position: absolute; right: -4px; bottom: -4px; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: var(--panel-2); border: 2px solid var(--panel); color: var(--text); }
+.pf-cam svg { width: 14px; height: 14px; }
+.link-btn { align-self: flex-start; padding: 0; color: var(--accent); font-size: 14px; font-weight: 650; }
+details.how { margin-top: 2px; }
+details.how summary { cursor: pointer; color: var(--accent); font-weight: 650; margin-bottom: 6px; }

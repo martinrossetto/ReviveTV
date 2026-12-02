@@ -184,8 +184,8 @@ function toastFilter(base, img, out) {
 }
 
 // ---------------------------------------------------------------- TV home screen
-// suggestion card (bottom left): cover, source, title, channel
-const HOMECARD_AREA = { x: 80, y: 690, w: 1180, h: 340 };
+// suggestion card (bottom, centred): cover, source, title, channel
+const HOMECARD_AREA = { x: 374, y: 690, w: 1180, h: 340 };
 function homeCardSpec({ kind, title, channel, thumb, label, live }) {
   const s = src(kind), A = HOMECARD_AREA;
   const items = [{ t: 'rect', x: A.x + 16, y: A.y + 14, w: 1140, h: 290, r: 34, fill: GLASS, stroke: GLASS_STROKE, shadow: 30, shadowY: 10 }];
@@ -198,17 +198,34 @@ function homeCardSpec({ kind, title, channel, thumb, label, live }) {
     { t: 'text', text: channel || '', x, y: A.y + 238, w, size: 26, color: '#B3FFFFFF', lines: 1 });
   return items;
 }
-// weather (top right): icon, temperature, conditions and city, min/max
-const WEATHER_AREA = { x: 1360, y: 40, w: 520, h: 170 };
+// weather (next to the clock, right of a thin dividing line): icon and temperature, conditions, city and min/max
+const WEATHER_AREA = { x: 1100, y: 272, w: 700, h: 280 };
 function weatherSpec({ icon, temp, label, city, min, max }) {
-  const A = WEATHER_AREA;
+  const A = WEATHER_AREA, X = A.x + 64;
   return [
-    { t: 'rect', x: A.x + 30, y: A.y + 14, w: 460, h: 132, r: 34, fill: GLASS, stroke: GLASS_STROKE, shadow: 24, shadowY: 8 },
-    { t: 'text', text: icon || '☁', x: A.x + 52, y: A.y + 32, w: 96, size: 64, font: 'Segoe UI Symbol', align: 'center', color: '#FFFFE08A' },
-    { t: 'text', text: `${Math.round(temp)}°`, x: A.x + 160, y: A.y + 26, w: 150, size: 60, font: 'Segoe UI Semibold' },
-    { t: 'text', text: `${Math.round(max)}° / ${Math.round(min)}°`, x: A.x + 300, y: A.y + 44, w: 170, size: 26, color: '#B3FFFFFF', align: 'right' },
-    { t: 'text', text: `${label} · ${city}`, x: A.x + 160, y: A.y + 102, w: 310, size: 24, color: '#D9FFFFFF', lines: 1 },
+    { t: 'rect', x: A.x + 18, y: A.y + 40, w: 3, h: 200, r: 1, fill: '#38FFFFFF' },
+    { t: 'text', text: icon || '☁', x: X, y: A.y + 34, w: 110, size: 86, font: 'Segoe UI Symbol', align: 'center', color: '#FFFFE08A' },
+    { t: 'text', text: `${Math.round(temp)}°`, x: X + 108, y: A.y + 6, w: 400, size: 120, font: 'Segoe UI Light' },
+    { t: 'text', text: label || '', x: X + 6, y: A.y + 166, w: 600, size: 36, font: 'Segoe UI Semibold', color: '#E6FFFFFF', lines: 1 },
+    { t: 'text', text: [city, `${Math.round(max)}° / ${Math.round(min)}°`].filter(Boolean).join('  ·  '), x: X + 6, y: A.y + 216, w: 600, size: 30, color: '#B3FFFFFF', lines: 1 },
   ];
 }
 
-module.exports = { render, osdSpec, homeCardSpec, weatherSpec, HOMECARD_AREA, WEATHER_AREA, osdFilter, osdTimeText, pauseSpec, cardSpec, nextSpec, nextFilter, toastSpec, toastFilter, SOURCES, OSD_AREA, NEXT_AREA, TOAST_AREA };
+// top bar of the home screen: logo and name (ReviveTV) on the left, on the right the profile using
+// the TV (name and round photo, or its initial on its colour)
+const LOGO = path.join(__dirname, 'public', 'icon-512.png');
+const PROFILE_AREA = { x: 0, y: 40, w: 1920, h: 150 };
+function profileSpec({ name, color, photo }) {
+  const A = PROFILE_AREA, D = 96, cx = 1824 - D / 2, cy = A.y + 70;
+  const items = [
+    { t: 'image', path: LOGO, x: 96, y: cy - 38, w: 76, h: 76, r: 17, shadow: 14 },
+    { t: 'text', text: 'ReviveTV', x: 192, y: cy - 34, w: 600, size: 50, font: 'Segoe UI Semibold', color: '#FFE4E8FF' },
+  ];
+  if (photo) items.push({ t: 'image', path: photo, x: cx - D / 2, y: cy - D / 2, w: D, h: D, r: D / 2, shadow: 16, stroke: '#59FFFFFF', strokeW: 3 });
+  else items.push({ t: 'circle', cx, cy, rad: D / 2, fill: color || '#7c8cff', shadow: 16 },
+    { t: 'text', text: String(name || '?').trim().charAt(0).toUpperCase(), x: cx - D / 2, y: cy - 33, w: D, size: 50, font: 'Segoe UI Semibold', align: 'center' });
+  items.push({ t: 'text', text: name || '', x: 1000, y: cy - 26, w: cx - D / 2 - 26 - 1000, size: 38, font: 'Segoe UI Semibold', align: 'right', color: '#F2FFFFFF', lines: 1 });
+  return items;
+}
+
+module.exports = { render, osdSpec, homeCardSpec, weatherSpec, profileSpec, HOMECARD_AREA, WEATHER_AREA, PROFILE_AREA, osdFilter, osdTimeText, pauseSpec, cardSpec, nextSpec, nextFilter, toastSpec, toastFilter, SOURCES, OSD_AREA, NEXT_AREA, TOAST_AREA };

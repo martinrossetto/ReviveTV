@@ -7,6 +7,8 @@ App/accounts.json
 App/settings.json
 App/history.json
 App/config.json
+App/profiles/
+App/tvs.json
 
 # --- Videos, logs and cache ---
 Media/

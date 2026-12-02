@@ -115,15 +115,15 @@ elseif (Confirm-Choice 'Add the firewall rules? (Windows will ask for administra
 }
 
 # ------------------------------------------------------------------ TV
-Write-Step 'Looking for the TV on the network (it must be on and connected to the same network)'
+Write-Step 'Looking for TVs on the network (they must be on and connected to the same network)'
 Push-Location $app
 $out = & $node server.js --find-tv
 Pop-Location
-if ($out -match '^FOUND (.+)') { Write-Ok "TV found: $($Matches[1])" }
+if ($out -match '^FOUND (.+)') { Write-Ok "TV found: $($Matches[1]) (more TVs can be added later from the app)" }
 else {
     Write-Warn 'no DLNA TV found.'
     Write-Host '   Turn it on and run Install.ps1 again, or write the address of its DLNA description'
-    Write-Host '   in App\config.json (e.g. "tv": "http://192.168.1.5:52323/dmr.xml").'
+    Write-Host '   in App\config.json (e.g. "tv": "http://192.168.1.20:52323/dmr.xml").'
 }
 
 # ------------------------------------------------------------------ HTTPS (installable phone app)

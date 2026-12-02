@@ -7,7 +7,10 @@ const ICON_PAUSE = '<svg viewBox="0 0 24 24" class="fill"><rect x="6" y="5" widt
 
 // ------------------------------------------------------------ helpers
 async function api(path, body) {
-  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  // profile and TV picked on this phone (see "profiles and TVs" further down)
+  const headers = { 'X-Profile': localStorage.getItem('profile') || '', 'X-TV': localStorage.getItem('tv') || '' };
+  if (body) headers['Content-Type'] = 'application/json';
+  const r = await fetch(path, body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `Error ${r.status}`);
   return j;
@@ -194,31 +197,37 @@ async function render() {
         const card = (svc, name, st, sub) => `<div class="acc-card">
           <div class="acc-head"><span class="src src-${svc === 'youtube' ? 'yt' : 'tw'}">${name}</span>
             <b>${st.connected ? 'Connected' + (st.login ? ' as ' + esc(st.login) : '') : 'Not connected'}</b></div>
-          <p class="muted">${sub}</p>
           <div class="acc-btns">
             <button class="btn primary" data-login="${svc}">${st.connected ? 'Reconnect' : 'Connect'}</button>
             ${st.connected ? `<button class="btn" data-logout="${svc}">Disconnect</button>` : ''}
           </div></div>`;
-        view.innerHTML = `<h3 class="section-title">Account</h3>
+        const me = curProfile();
+        view.innerHTML = `<h3 class="section-title">Profiles</h3>
+          <div class="src-list">${prof.list.map(p => `<button class="src-row pf-row" data-pedit="${p.id}">${avatar(p)}<span class="n">${esc(p.name)}</span><span class="d">${me && p.id === me.id ? 'on this phone' : ''}</span><span class="go">Edit</span></button>`).join('')}
+            <button class="src-row pf-row" data-padd><span class="avatar add">+</span><span class="n">Add profile</span></button></div>
+          <h3 class="section-title with-act">TV ${TV_SEARCH_BTN}</h3><div id="tvBox"></div>
+          <h3 class="section-title">Accounts${me && prof.list.length > 1 ? ' of ' + esc(me.name) : ''}</h3>
           ${a.loginOpen ? `<div class="notice">An Edge window is open on the PC: sign in to your account and then <b>close it</b>. The cookies will be read automatically.</div>` : ''}
           ${card('youtube', 'YouTube', a.youtube, 'Recommended videos, subscriptions and your personal Home.')}
           ${card('twitch', 'Twitch', a.twitch, 'Channels you follow and subscriber-only content.')}
-          <p class="muted small">Connecting opens a Microsoft Edge window on the PC, with a profile used only by ReviveTV: you sign in there once. After that the PC renews the session by itself every 6 hours${a.lastRefresh ? ` (last refresh: ${new Date(a.lastRefresh).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })})` : ''}.</p>
           <button class="btn" id="accRefresh" ${a.refreshing ? 'disabled' : ''}>${a.refreshing ? 'Refreshing…' : 'Refresh now'}</button>
           <h3 class="section-title">Video sources</h3>
           <div class="src-list" id="srcList">${SOURCES_UI.map(([tab, name, cls, desc]) =>
             `<button class="src-row${state.hidden.includes(tab) ? '' : ' on'}" data-src="${tab}"><span class="src src-${cls}">${name}</span><span class="d">${desc}</span><span class="sw"><i></i></span></button>`).join('')}</div>
-          <p class="muted small">Sources that are switched off disappear from the bottom bar, the Home and the TV screen.</p>
           <h3 class="section-title">Weather on the TV</h3>
           <form class="chan-filter" id="wxForm"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
             <input id="wxInput" type="search" placeholder="City (e.g. London)" autocomplete="off" enterkeyhint="done"></form>
-          <p class="muted small" id="wxNow">The weather appears at the top right of the TV home screen.</p>
+          <p class="muted small" id="wxNow"></p>
           <h3 class="section-title">Send a link to the TV</h3>
           <form class="chan-filter" id="shareForm"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
             <input id="shareInput" type="url" placeholder="Paste a YouTube, Twitch or Pluto link" autocomplete="off" enterkeyhint="go"></form>
-          <p class="muted small"><b>Android</b>: with the app installed, tap <b>Share</b> in YouTube or Twitch and pick <b>ReviveTV</b>.<br>
-          <b>iPhone</b>: create a Shortcut with "Show in Share Sheet" (URLs), then the <b>Get Contents of URL</b> action on
-          <code id="shareAddr">https://…/api/share</code>, method POST, JSON body with the field <code>url</code> = Shortcut Input.</p>`;
+          <details class="muted small how"><summary>From the phone's Share menu</summary>
+          <b>Android</b>: with the app installed, tap <b>Share</b> and pick <b>ReviveTV</b>.<br>
+          <b>iPhone</b>: a Shortcut in the Share Sheet with <b>Get Contents of URL</b> on
+          <code id="shareAddr">https://…/api/share</code> (POST, JSON with <code>url</code>).</details>`;
+        view.querySelectorAll('[data-pedit]').forEach(b => b.onclick = () => editProfile(prof.list.find(p => p.id === b.dataset.pedit), () => { if (!stale()) draw(); }));
+        view.querySelector('[data-padd]').onclick = () => editProfile(null, () => { if (!stale()) draw(); });
+        tvPanel($('#tvBox'), null, view.querySelector('[data-tvsearch]'));
         $('#shareForm').onsubmit = async (e) => {
           e.preventDefault(); const v = $('#shareInput').value.trim(); if (!v) return;
           try { const r = await api('/api/share', { url: v }); toast(`Coming up on the TV: ${r.title}`); $('#shareInput').value = ''; setTimeout(poll, 1500); }
@@ -234,8 +243,7 @@ async function render() {
         const wxShow = w => {
           if (stale()) return;
           $('#wxInput').value = w.loc ? w.loc.name : '';
-          $('#wxNow').textContent = w.now ? `Now in ${w.now.city}: ${Math.round(w.now.temp)}°, ${w.now.label.toLowerCase()} (high ${Math.round(w.now.max)}°, low ${Math.round(w.now.min)}°). Shown at the top right of the TV home screen.`
-            : 'Type your city: the weather appears at the top right of the TV home screen.';
+          $('#wxNow').textContent = w.now ? `Now in ${w.now.city}: ${Math.round(w.now.temp)}°, ${w.now.label.toLowerCase()} (high ${Math.round(w.now.max)}°, low ${Math.round(w.now.min)}°)` : '';
         };
         api('/api/weather').then(wxShow).catch(() => { });
         $('#wxForm').onsubmit = async (e) => {
@@ -543,7 +551,7 @@ async function poll() {
     const isIdle = s.now && s.now.kind === 'idle';
     const pill = $('#tvState');
     pill.className = 'tv ' + (s.state === 'PLAYING' ? 'play' : 'on');
-    pill.querySelector('b').textContent = s.state === 'PLAYING' ? (isIdle ? 'Home' : 'On air') : 'TV';
+    pill.title = `${curTv() ? curTv().name + ': ' : ''}${s.state === 'PLAYING' ? (isIdle ? 'Home' : 'On air') : STATE_TEXT[s.state] || s.state || ''}`;
     const active = s.now && !isIdle && s.state !== 'STOPPED' && s.state !== 'NO_MEDIA_PRESENT';
     if (active || (s.now && !isIdle && Date.now() - s.now.started < 30000)) {
       const n = s.now;
@@ -572,7 +580,7 @@ async function poll() {
     }
     if (s.volume != null && !volDragging) { $('#pVol').value = s.volume; $('#pVolVal').textContent = s.volume; }
   } catch (e) {
-    const pill = $('#tvState'); pill.className = 'tv err'; pill.querySelector('b').textContent = 'TV unreachable';
+    const pill = $('#tvState'); pill.className = 'tv err'; pill.title = `${curTv() ? curTv().name : 'TV'}: unreachable`;
   }
   poll.t = setTimeout(poll, document.hidden ? 15000 : 2000);
 }
@@ -671,6 +679,180 @@ $('#modeBtn').onclick = async () => {
 api('/api/mode').then(r => setMode(r.smart)).catch(() => { });
 api('/api/sources').then(r => applySources(r.hidden)).catch(() => { });
 
+// ------------------------------------------------------------ profiles and TVs (picked on each phone)
+// Every profile has its own accounts, history and preferences; the phone remembers which profile
+// and which TV it uses (localStorage) and sends them to the server with every request (X-Profile, X-TV).
+const prof = { list: [], colors: [], cur: localStorage.getItem('profile') || '' };
+const curProfile = () => prof.list.find(p => p.id === prof.cur) || prof.list[0];
+const initial = n => esc((String(n || '?').trim().charAt(0) || '?').toUpperCase());
+const photoUrl = p => p.photo ? `/api/profiles/photo?id=${encodeURIComponent(p.id)}&v=${p.photo}` : '';
+const avatar = (p, cls = '') => p.photo
+  ? `<span class="avatar photo ${cls}" style="background:${esc(p.color)} url('${photoUrl(p)}') center/cover"></span>`
+  : `<span class="avatar ${cls}" style="background:${esc(p.color)}">${initial(p.name)}</span>`;
+function setProfiles(r) {
+  prof.list = r.profiles || []; prof.colors = r.colors || prof.colors;
+  const p = curProfile();
+  if (p) { $('#profileBtn').innerHTML = avatar(p); $('#profileBtn').title = `Profile: ${p.name}`; }
+}
+// the chosen TV shows the profile of whoever connects on its home screen
+const connectTv = () => api('/api/tvs/connect', {}).catch(() => { });
+function useProfile(id) {
+  const changed = id !== prof.cur;
+  prof.cur = id; localStorage.setItem('profile', id); setProfiles({ profiles: prof.list });
+  if (!changed) return;
+  connectTv();
+  state.lastQuery = ''; state.lastResults = null;
+  api('/api/sources').then(r => applySources(r.hidden)).catch(() => { });
+  goTab('home');
+  toast(`Hi ${curProfile().name}!`);
+}
+const closeModal = () => { $('#modal').hidden = true; $('#modal').innerHTML = ''; };
+$('#modal').onclick = e => { if (e.target === $('#modal') || e.target.closest('[data-close]')) closeModal(); };
+
+// "Who's watching?" (full screen): at start if the phone has not chosen yet, or from the circle at the top
+function showWho(first) {
+  const w = $('#who');
+  w.innerHTML = `<h2>Who's watching?</h2>
+    <div class="who-grid">${prof.list.map(p => `<button data-p="${p.id}">${avatar(p, 'big')}<span>${esc(p.name)}</span></button>`).join('')}
+      <button data-add><span class="avatar big add">+</span><span>Add</span></button></div>
+    ${first ? '' : '<button class="btn" data-whoclose>Cancel</button>'}`;
+  w.hidden = false;
+  w.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { w.hidden = true; useProfile(b.dataset.p); });
+  w.querySelector('[data-add]').onclick = () => editProfile(null, id => { w.hidden = true; useProfile(id); });
+  const c = w.querySelector('[data-whoclose]'); if (c) c.onclick = () => { w.hidden = true; };
+}
+$('#profileBtn').onclick = () => showWho(false);
+
+// photo picked on the phone -> a 320x320 square cropped in the centre, JPEG (light to send)
+function squarePhoto(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const S = 320, s = Math.min(img.naturalWidth, img.naturalHeight);
+      const c = document.createElement('canvas'); c.width = c.height = S;
+      c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, S, S);
+      URL.revokeObjectURL(url); resolve(c.toDataURL('image/jpeg', 0.86));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Cannot read the image')); };
+    img.src = url;
+  });
+}
+
+// new profile / edit (photo, name, colour, delete)
+function editProfile(p, done) {
+  const m = $('#modal');
+  let color = p ? p.color : prof.colors.find(c => !prof.list.some(x => x.color === c)) || prof.colors[0];
+  let photo = p && p.photo ? photoUrl(p) : null, photoData;     // photoData: new photo (dataURL) or null = remove it
+  m.innerHTML = `<div class="sheet-card"><button class="sheet-close" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+    <h2>${p ? 'Edit profile' : 'New profile'}</h2>
+    <form id="pfForm" class="pf-form">
+      <div class="pf-top">
+        <label class="pf-photo"><span class="avatar big" id="pfAv"></span><span class="pf-cam"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></span>
+          <input type="file" id="pfFile" accept="image/*" hidden></label>
+        <input class="field" id="pfName" maxlength="24" placeholder="Name" value="${esc(p ? p.name : '')}" autocomplete="off" enterkeyhint="done"></div>
+      <button type="button" class="link-btn" id="pfNoPhoto" hidden>Remove photo</button>
+      <div class="swatches">${prof.colors.map(c => `<button type="button" data-c="${c}" style="background:${c}" aria-label="Colour"></button>`).join('')}</div>
+      <div class="acc-btns"><button class="btn primary" type="submit">${p ? 'Save' : 'Create profile'}</button>
+        ${p && prof.list.length > 1 ? '<button class="btn danger" type="button" id="pfDel">Delete profile</button>' : ''}</div>
+    </form></div>`;
+  const paint = () => {
+    const av = $('#pfAv');
+    av.style.background = photo ? `${color} url('${photo}') center/cover` : color;
+    av.textContent = photo ? '' : (($('#pfName').value || (p && p.name) || '?').trim().charAt(0) || '?').toUpperCase();
+    $('#pfNoPhoto').hidden = !photo;
+    m.querySelectorAll('[data-c]').forEach(b => b.classList.toggle('on', b.dataset.c === color));
+  };
+  m.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { color = b.dataset.c; paint(); });
+  $('#pfName').oninput = paint; paint();
+  $('#pfFile').onchange = async () => {
+    const f = $('#pfFile').files[0]; if (!f) return;
+    try { photoData = await squarePhoto(f); photo = photoData; paint(); } catch (err) { toast(err.message, true); }
+  };
+  $('#pfNoPhoto').onclick = () => { photo = null; photoData = null; paint(); };
+  m.hidden = false;
+  if (!p) setTimeout(() => $('#pfName').focus(), 250);
+  $('#pfForm').onsubmit = async e => {
+    e.preventDefault();
+    const name = $('#pfName').value.trim(); if (!name) { $('#pfName').focus(); return; }
+    try {
+      let r = await api(p ? '/api/profiles/update' : '/api/profiles/create', { id: p && p.id, name, color });
+      if (photoData !== undefined) r = await api('/api/profiles/photo', { id: r.current, data: photoData });
+      setProfiles(r); closeModal();
+      if (done) done(r.current);
+    } catch (err) { toast(err.message, true); }
+  };
+  const del = $('#pfDel');
+  if (del) del.onclick = async () => {
+    if (!confirm(`Delete the profile "${p.name}"?\nIts history, preferences and connected accounts go to the PC's Recycle Bin.`)) return;
+    try {
+      const r = await api('/api/profiles/delete', { id: p.id });
+      const wasMine = p.id === (curProfile() || {}).id;
+      setProfiles(r); closeModal(); toast('Profile deleted');
+      if (wasMine) useProfile(r.current);
+      if (done) done(null);
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+// the TV controlled by this phone
+const tvSel = { list: [], cur: localStorage.getItem('tv') || '' };
+const curTv = () => tvSel.list.find(t => t.id === tvSel.cur);
+function setTvs(list) {
+  tvSel.list = list || [];
+  if (!curTv() && tvSel.list.length) { const t = tvSel.list.find(x => x.online) || tvSel.list[0]; tvSel.cur = t.id; localStorage.setItem('tv', t.id); }
+}
+function useTv(id) {
+  if (id === tvSel.cur) return;
+  tvSel.cur = id; localStorage.setItem('tv', id);
+  state.now = null; $('#mini').hidden = true; document.body.classList.remove('has-mini');
+  toast(`Now controlling: ${curTv().name}`);
+  connectTv();
+  poll();
+}
+// list of the TVs (settings, and the sheet from the TV button at the top); searchBtn: the
+// "refresh" icon next to the title, looks for TVs that are on in the network
+const TV_SEARCH_BTN = '<button class="sec-act" data-tvsearch aria-label="Search for TVs on the network" title="Search for TVs on the network"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>';
+async function tvPanel(box, after, searchBtn) {
+  const draw = () => {
+    box.innerHTML = `<div class="src-list">${tvSel.list.map(t => `<div class="tv-row${t.id === tvSel.cur ? ' on' : ''}">
+        <button class="tv-pick" data-tv="${t.id}"><span class="dot${t.online ? ' ok' : ''}"></span>
+          <span class="n"><b>${esc(t.name)}</b><small>${[t.online ? 'on' : 'off', t.profile ? esc(t.profile) : ''].filter(Boolean).join(' · ')}</small></span>
+          ${t.id === tvSel.cur ? '<span class="chk">In use</span>' : ''}</button>
+        <button class="tv-act" data-tvren="${t.id}" aria-label="Rename"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button>
+        ${tvSel.list.length > 1 ? `<button class="tv-act" data-tvdel="${t.id}" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : ''}
+      </div>`).join('') || '<p class="muted" style="padding:14px 16px;margin:0">No TV found.</p>'}</div>`;
+    box.querySelectorAll('[data-tv]').forEach(b => b.onclick = () => { useTv(b.dataset.tv); draw(); if (after) after(); });
+    box.querySelectorAll('[data-tvren]').forEach(b => b.onclick = async () => {
+      const t = tvSel.list.find(x => x.id === b.dataset.tvren);
+      const name = prompt('TV name (e.g. Living room)', t.name); if (name == null) return;
+      try { setTvs((await api('/api/tvs/rename', { id: t.id, name })).tvs); draw(); } catch (e) { toast(e.message, true); }
+    });
+    box.querySelectorAll('[data-tvdel]').forEach(b => b.onclick = async () => {
+      const t = tvSel.list.find(x => x.id === b.dataset.tvdel);
+      if (!confirm(`Remove "${t.name}" from the list?\nIf it is on, searching the network finds it again.`)) return;
+      try { setTvs((await api('/api/tvs/forget', { id: t.id })).tvs); draw(); poll(); } catch (e) { toast(e.message, true); }
+    });
+  };
+  if (searchBtn) searchBtn.onclick = async () => {
+    if (searchBtn.classList.contains('busy')) return;
+    searchBtn.classList.add('busy');
+    try { const n = tvSel.list.length; setTvs((await api('/api/tvs/search', {})).tvs); toast(tvSel.list.length > n ? 'New TV found!' : 'No new TV'); }
+    catch (e) { toast(e.message, true); }
+    searchBtn.classList.remove('busy');
+    if (box.isConnected) draw();
+  };
+  draw();
+  try { setTvs((await api('/api/tvs')).tvs); if (box.isConnected) draw(); } catch { }
+}
+function showTvs() {
+  const m = $('#modal');
+  m.innerHTML = `<div class="sheet-card"><button class="sheet-close" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+    <h2 class="with-act">Which TV? ${TV_SEARCH_BTN}</h2><div id="tvBoxM"></div></div>`;
+  m.hidden = false;
+  tvPanel($('#tvBoxM'), () => setTimeout(closeModal, 300), m.querySelector('[data-tvsearch]'));
+}
+$('#tvState').onclick = showTvs;
+
 // install as an app
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 if (window.isSecureContext && 'serviceWorker' in navigator) {
@@ -705,3 +887,19 @@ window.addEventListener('scroll', markScrolled, { passive: true });
 // start
 go({ name: 'home' }, false);
 poll();
+// the TV switches to this phone's profile (at start and when coming back to the app)
+Promise.all([
+  api('/api/tvs').then(r => { const had = tvSel.cur; setTvs(r.tvs); if (had !== tvSel.cur) poll(); }).catch(() => { }),
+  api('/api/profiles').then(r => {
+    setProfiles(r);
+    if (prof.list.some(p => p.id === prof.cur)) return true;
+    if (prof.list.length > 1) { showWho(true); return false; }     // the choice connects the TV
+    if (prof.list[0]) { prof.cur = prof.list[0].id; localStorage.setItem('profile', prof.cur); }
+    return true;
+  }).catch(() => false),
+]).then(([, ok]) => { if (ok) connectTv(); });
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (hiddenAt && Date.now() - hiddenAt > 60000 && prof.cur) connectTv();
+});

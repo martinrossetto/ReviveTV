@@ -43,18 +43,29 @@ native app.
 
 **On the TV** (*SmartTV* mode)
 
-- A home screen with clock, date, weather and rotating suggestions, instead of the TV's tuner
+- A home screen instead of the TV's tuner: clock and date with the weather beside them, the profile
+  that is watching (photo and name) at the top right, and suggestions picked for that profile that
+  fade in and out one at a time
 - Smooth transitions between videos: everything is stitched into one continuous stream, so the TV never "reloads"
 - An animated info bar, a "coming up" card while a video loads, and an "up next" card with autoplay
 - Pause with a frozen frame and a blurred background
 - YouTube chapters and automatic sponsor skipping ([SponsorBlock](https://sponsor.ajay.app/))
 - Subtitles (including YouTube's automatic translation) and audio track selection
 
+**Profiles and multiple TVs**
+
+- **Profiles** ("Who's watching?"), each with its own name, colour and photo, its own YouTube and
+  Twitch accounts, its own history ("Continue watching") and its own preferences (sources, subtitle language, SponsorBlock)
+- **More than one TV**: TVs that are on in the network are found automatically; every phone picks the
+  TV it controls, and several TVs can play different things at the same time
+- When a phone connects to a TV, the TV's home screen switches to that phone's profile
+
 **On the phone**
 
 - Installable web app (PWA) with a mini player: pause, seek ±30 s / ±5 min, chapters, subtitles, audio tracks, TV volume
 - "Continue watching" across all sources
 - Show or hide individual sources
+- The TV's state is a coloured dot at the top: tap it to pick another TV
 - Send links from other apps: Android's *Share* menu, or an iPhone Shortcut
 
 ## Tested TVs
@@ -112,9 +123,18 @@ ffmpeg and yt-dlp are downloaded by the installer.
   Pressing *Stop* on the TV remote while the home screen is showing also switches back to TV mode.
 - **Your videos:** put them in `Media\Movies` and `Media\TV Shows` (folders and subfolders are fine).
   `.srt` files with the same name as the video are picked up automatically.
-- **Accounts** (optional): *Settings → Account → Connect* opens an Edge window on the PC with a
-  separate profile used only by ReviveTV. Sign in on the official page and close the window; the PC
-  then refreshes the session by itself every 6 hours. Your password never passes through ReviveTV.
+- **Profiles:** the first time, the app asks *Who's watching?* (with only one profile it skips the
+  question). Tap the round picture at the top to switch profile or add one; *Settings → Profiles*
+  changes the name, colour and photo (picked from the phone, cropped to a square) or deletes a
+  profile – its folder goes to the Windows Recycle Bin. Existing data from an older version becomes
+  the *Main* profile.
+- **TVs:** tap the dot at the top (or *Settings → TV*) to pick the TV this phone controls, rename it
+  (e.g. "Living room") or remove it from the list. The refresh icon searches the network for TVs
+  that have just been switched on. The SmartTV switch is per TV.
+- **Accounts** (optional, per profile): *Settings → Accounts → Connect* opens an Edge window on the
+  PC with a separate Edge profile used only by that ReviveTV profile. Sign in on the official page
+  and close the window; the PC then refreshes the session by itself every 6 hours. Your password
+  never passes through ReviveTV.
 - **Weather:** *Settings → Weather on the TV*, type your city.
 - **Share:** on Android, with the app installed, use *Share → ReviveTV* from YouTube, Twitch and
   others. On iPhone, set up a Shortcut (instructions in Settings).
@@ -125,8 +145,8 @@ Created by `Install.ps1` from `App\config.example.json`. Every entry is optional
 
 | Key | Meaning |
 |---|---|
-| `tv` | `"auto"` (find the TV on the network) or the address of its DLNA description, e.g. `"http://192.168.1.5:52323/dmr.xml"` |
-| `tvName` | With more than one TV: part of the name or model of the one to use |
+| `tv` | `"auto"` (find the TV on the network) or the address of its DLNA description, e.g. `"http://192.168.1.20:52323/dmr.xml"` |
+| `tvName` | With more than one TV: part of the name or model of the one a new phone controls by default (every phone can then pick its own TV in the app) |
 | `httpPort`, `httpsPort` | App ports (default 8765 and 8766) |
 | `mediaDir`, `libraries` | Video folder and the subfolders shown in the Library |
 | `locale` | Date format, language names and preferred audio/subtitle language (default `"en-GB"`; e.g. `"en-US"`, `"it-IT"`, `"de-DE"`) |
@@ -156,6 +176,8 @@ After changing it, stop and start ReviveTV.
 - **Installable app only on 192.168.x.x networks.** The local certificate authority is restricted
   to those addresses on purpose. On other networks the app still works over plain HTTP in the
   browser, it just can't be installed.
+- **One encode per TV.** Every TV in SmartTV mode has its own ffmpeg conversion, so the CPU load
+  adds up with each TV that is watching something (or showing the home screen).
 - **The PC must stay on** while you watch.
 
 ## Troubleshooting
@@ -201,16 +223,17 @@ or falls back to its own menu.
 
 | Path | Contents |
 |---|---|
-| `App/server.js` | Node.js server: phone app API, DLNA control of the TV (SSDP discovery + SOAP), sources, ffmpeg conversion, history |
+| `App/server.js` | Node.js server: phone app API, DLNA control of the TVs (SSDP discovery + SOAP, one instance per TV), profiles, sources, ffmpeg conversion, history |
 | `App/continuous.js` | The "splicer": the TV receives a single endless stream, and content (home screen, videos, pause) is stitched piece after piece by rewriting MPEG-PS clocks |
 | `App/overlays.js`, `App/tools/overlay-render.cs` | TV graphics: images drawn by a small C# program and animated by ffmpeg |
 | `App/accounts.js` | YouTube/Twitch accounts through a dedicated Edge profile (cookies read locally) |
 | `App/rai-la7.js` | RaiPlay and La7 catalogues |
 | `App/public/` | The phone web app (PWA) |
+| `App/profiles/`, `App/tvs.json` | Created at runtime: one folder per profile (accounts, history, preferences, photo) and the list of known TVs – never committed |
 | `Install.ps1`, `Start-ReviveTV.ps1`, `Stop-ReviveTV.ps1`, `App/Create-Certificate.ps1` | Setup, start, stop, HTTPS certificate |
 
-**Privacy:** everything stays on your PC. History, settings, account cookies and certificates live
-in the project folder and are excluded from git (see `.gitignore`). The only external services
+**Privacy:** everything stays on your PC. Profiles (with their history, settings, account cookies and
+photos), the TV list and certificates live in the project folder and are excluded from git (see `.gitignore`). The only external services
 contacted are the video sources themselves, [Open-Meteo](https://open-meteo.com/) for the weather
 and SponsorBlock for the segments to skip.
 

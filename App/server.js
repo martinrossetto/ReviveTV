@@ -38,7 +38,7 @@ function findExe(name, configured, extraDirs = []) {
 const YTDLP = findExe('yt-dlp.exe', CONF.ytdlp, [path.join(YT_DIR, 'bin')]);
 const FFMPEG = findExe('ffmpeg.exe', CONF.ffmpeg, [path.join(TOOLS, 'ffmpeg', 'bin')]);
 const FFPROBE = findExe('ffprobe.exe', CONF.ffprobe, [path.dirname(FFMPEG), path.join(TOOLS, 'ffmpeg', 'bin')]);
-const COOKIES = path.join(YT_DIR, 'cookies.txt');
+const COOKIES = path.join(YT_DIR, 'cookies.txt');   // old location (now: App/profiles/<id>/yt-cookies.txt)
 const CHANNELS_FILE = path.join(YT_DIR, 'channels.txt');
 const MEDIA = inRoot(CONF.mediaDir || 'Media');
 const LIBRARIES = Array.isArray(CONF.libraries) && CONF.libraries.length ? CONF.libraries : ['Movies', 'TV Shows'];
@@ -48,7 +48,7 @@ const LOG = path.join(__dirname, 'app.log');
 // language used for dates and language names (e.g. "en-GB", "it-IT") and for Twitch's "Live now"
 const LOCALE = CONF.locale || 'en-GB';
 const TWITCH_LANGS = Array.isArray(CONF.twitchLanguages) ? CONF.twitchLanguages : ['EN'];
-// TV: address of its DLNA description (e.g. http://192.168.1.5:52323/dmr.xml) or "auto"
+// TV: address of its DLNA description (e.g. http://192.168.1.20:52323/dmr.xml) or "auto"
 let TV_DESC = process.env.TV_DESC || (CONF.tv && CONF.tv !== 'auto' ? CONF.tv : null);
 const TV_FOUND = path.join(CACHE, 'tv-found.json');              // TV found on the network last time
 if (!TV_DESC) { try { TV_DESC = JSON.parse(fs.readFileSync(TV_FOUND, 'utf8')).desc || null; } catch { } }
@@ -109,7 +109,7 @@ const parseHms = t => { const p = String(t || '0').split(':').map(Number); retur
 // ---------------------------------------------------------------- YouTube
 function ytArgs(extra, { cookies = false } = {}) {
   const a = ['--ignore-config', '--js-runtimes', 'node', '--no-warnings', '--encoding', 'utf-8'];
-  if (cookies && fs.existsSync(COOKIES)) a.push('--cookies', COOKIES);
+  if (cookies && fs.existsSync(P().acc.YT_COOKIES)) a.push('--cookies', P().acc.YT_COOKIES);   // the profile's account
   return a.concat(extra);
 }
 
@@ -136,11 +136,11 @@ async function ytList(target, n, opts = {}) {
   return { title: j.channel || j.title || '', avatar: avatar ? avatar.url : null, items };
 }
 
-const getHome = () => cached('home', 10 * 60e3, async () => {
-  if (!fs.existsSync(COOKIES)) { log('home: cookies.txt missing'); return { title: 'Home', items: [] }; }
+const getHome = () => cached(pkey('home'), 10 * 60e3, async () => {
+  if (!fs.existsSync(P().acc.YT_COOKIES)) return { title: 'Home', items: [] };      // profile without a YouTube account
   const r = await ytList(':ytrec', 60, { cookies: true });
   r.items = r.items.slice(0, 40);
-  log(`home: ${r.items.length} recommended`);
+  log(`home (${P().id}): ${r.items.length} recommended`);
   return r;
 });
 
@@ -165,8 +165,8 @@ const getChannel = (u) => {
 };
 
 // Channels the account is subscribed to (from the cookies); if unavailable, channels.txt
-const getChannels = () => cached('subs', 6 * 3600e3, async () => {
-  if (fs.existsSync(COOKIES)) {
+const getChannels = () => cached(pkey('subs'), 6 * 3600e3, async () => {
+  if (fs.existsSync(P().acc.YT_COOKIES)) {
     try {
       const out = await run(YTDLP, ytArgs(['-J', '--flat-playlist', 'https://www.youtube.com/feed/channels'], { cookies: true }), 120000);
       const j = JSON.parse(out);
@@ -246,8 +246,7 @@ const resolveWeb = (kind, ref) => cached('res:' + kind + ':' + ref, kind === 'ra
 // SponsorBlock: segments to skip (sponsors, self-promotion, "subscribe" reminders), reported by the community.
 // The query uses the first 4 characters of the id's hash (the service does not learn which video is watched).
 const SB_CATS = { sponsor: 'Sponsor skipped', selfpromo: 'Self-promotion skipped', interaction: 'Reminder skipped' };
-const sponsorSegments = (id) => cached('sb:' + id, 30 * 60e3, async () => {
-  if (settings.sponsorBlock === false) return [];
+const sponsorSegments = (id) => P().settings.sponsorBlock === false ? Promise.resolve([]) : cached('sb:' + id, 30 * 60e3, async () => {
   try {
     const pre = crypto.createHash('sha256').update(id).digest('hex').slice(0, 4);
     const r = await fetch(`https://sponsor.ajay.app/api/skipSegments/${pre}?categories=${encodeURIComponent(JSON.stringify(Object.keys(SB_CATS)))}`, { signal: AbortSignal.timeout(3000) });
@@ -291,8 +290,80 @@ const TW_FORMAT = '720p30/720p60/720p/best[height<=720][vcodec!=none]/480p30/480
 const TW_REF = /^(live:[A-Za-z0-9_]{2,30}|vod:\d{1,15})$/;
 const accounts = require('./accounts');
 
+// ---------------------------------------------------------------- profiles
+// Every phone picks its profile (X-Profile header on the app's requests). A profile has its own
+// folder App/profiles/<id>/ (outside git): settings (hidden sources, subtitle language,
+// SponsorBlock), "Continue watching", YouTube/Twitch accounts (Edge profile and cookies, see
+// accounts.js) and an optional photo. The profile of the current request is read with P()
+// (AsyncLocalStorage), so the functions that depend on the account (YouTube Home, subscriptions,
+// followed channels...) stay the same. Videos sent to the TV remember who started them (item.pid).
+const { AsyncLocalStorage } = require('async_hooks');
+const PROFILES_DIR = path.join(__dirname, 'profiles');
+const PROFILES_FILE = path.join(PROFILES_DIR, 'profiles.json');
+const PROFILE_COLORS = ['#7c8cff', '#ff7c9c', '#4cc9a0', '#ffb547', '#5ab0ff', '#c77cff', '#ff8a5c', '#9aa0ad'];
+const PERSONAL_KEYS = ['hidden', 'subLang', 'sponsorBlock'];
+const als = new AsyncLocalStorage();
+let profiles = [];                 // [{ id, name, color, photo? }]
+const profState = new Map();       // id -> { id, dir, settings, history, acc, ... }
+const saveProfiles = () => fs.writeFileSync(PROFILES_FILE, JSON.stringify(profiles, null, 2));
+
+// first start with profiles: the existing data (accounts, history, preferences) becomes the "Main" profile
+function migrateToProfiles(globalSettings, saveGlobal) {
+  fs.mkdirSync(PROFILES_DIR, { recursive: true });
+  try { profiles = JSON.parse(fs.readFileSync(PROFILES_FILE, 'utf8')); } catch { }
+  if (profiles.length) return;
+  profiles = [{ id: 'p1', name: 'Main', color: PROFILE_COLORS[0] }];
+  const dir = path.join(PROFILES_DIR, 'p1');
+  fs.mkdirSync(dir, { recursive: true });
+  const move = (from, to) => {
+    try { if (fs.existsSync(from) && !fs.existsSync(to)) { fs.renameSync(from, to); log('profiles: moved', from, '->', to); } }
+    catch (e) { log('profiles: not moved', from, e.message); }
+  };
+  move(path.join(__dirname, 'history.json'), path.join(dir, 'history.json'));
+  move(path.join(__dirname, 'accounts.json'), path.join(dir, 'accounts.json'));
+  move(path.join(__dirname, 'browser-profile'), path.join(dir, 'browser-profile'));
+  move(path.join(__dirname, 'twitch-cookies.txt'), path.join(dir, 'twitch-cookies.txt'));
+  move(COOKIES, path.join(dir, 'yt-cookies.txt'));
+  const mine = {};
+  for (const k of PERSONAL_KEYS) if (k in globalSettings) { mine[k] = globalSettings[k]; delete globalSettings[k]; }
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(mine, null, 2));
+  saveGlobal();
+  saveProfiles();
+  log('profiles: created the "Main" profile with the existing data');
+}
+
+function loadProfile(id) {
+  let st = profState.get(id);
+  if (st) return st;
+  const dir = path.join(PROFILES_DIR, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const SET = path.join(dir, 'settings.json'), HIS = path.join(dir, 'history.json');
+  st = { id, dir, settings: {}, history: [], saveTimer: null };
+  try { st.settings = JSON.parse(fs.readFileSync(SET, 'utf8')); } catch { }
+  try { st.history = JSON.parse(fs.readFileSync(HIS, 'utf8')); } catch { }
+  st.saveSettings = () => fs.writeFileSync(SET, JSON.stringify(st.settings, null, 2));
+  st.saveHistory = () => {
+    if (st.saveTimer) return;
+    st.saveTimer = setTimeout(() => { st.saveTimer = null; try { fs.writeFileSync(HIS, JSON.stringify(st.history)); } catch (e) { log('history', e.message); } }, 2000);
+  };
+  st.acc = accounts.createAccounts(dir, id);
+  profState.set(id, st);
+  return st;
+}
+// the profile's photo (App/profiles/<id>/photo.jpg) or null
+function profilePhoto(pr) {
+  if (!pr || !pr.photo) return null;
+  const f = path.join(PROFILES_DIR, pr.id, 'photo.jpg');
+  return fs.existsSync(f) ? f : null;
+}
+const profileById = id => profiles.find(p => p.id === id) || profiles[0];
+// the given profile, otherwise the one of the current request, otherwise the first one
+function P(id) { const s = als.getStore(); return loadProfile(profileById(id || (s && s.pid)).id); }
+const withProfile = (pid, fn) => als.run({ pid: profileById(pid).id }, fn);
+const pkey = k => P().id + ':' + k;      // cache key that depends on the profile's account
+
 async function twGql(query, variables = {}, auth = false) {
-  const token = auth ? accounts.twitchToken() : null;
+  const token = auth ? P().acc.twitchToken() : null;
   if (auth && !token) throw Object.assign(new Error('Twitch account not connected'), { status: 401 });
   const r = await fetch('https://gql.twitch.tv/gql', {
     method: 'POST', signal: AbortSignal.timeout(10000),
@@ -346,11 +417,11 @@ const twitchChannel = (login) => cached('tw:c:' + login.toLowerCase(), 2 * 60e3,
 // channels followed by the connected Twitch account (live ones first)
 // the list is read by accounts.js from the "Following" page of the connected profile
 // (Twitch no longer gives it to third-party programs); who is live is asked with the public requests
-const twitchFollows = () => cached('tw:follows', 2 * 60e3, async () => {
-  if (!accounts.twitchToken()) throw Object.assign(new Error('Twitch account not connected'), { status: 401 });
-  let f = accounts.twitchFollowsCached();
+const twitchFollows = () => cached(pkey('tw:follows'), 2 * 60e3, async () => {
+  if (!P().acc.twitchToken()) throw Object.assign(new Error('Twitch account not connected'), { status: 401 });
+  let f = P().acc.twitchFollowsCached();
   if (!f || Date.now() - f.at > 12 * 3600e3) {
-    const job = accounts.updateTwitchFollows();
+    const job = P().acc.updateTwitchFollows();
     if (!f) f = await Promise.race([job, new Promise(r => setTimeout(() => r(null), 45000))]);   // the first time we wait
     else job.catch(e => log('followed channels', e.message));                                       // later it is refreshed in the background
   }
@@ -362,7 +433,7 @@ const twitchFollows = () => cached('tw:follows', 2 * 60e3, async () => {
     users.push(...((d.users || []).filter(Boolean)));
   }
   return {
-    user: accounts.status().twitch.login,
+    user: P().acc.status().twitch.login,
     live: users.filter(c => c.stream).map(c => twLiveItem(c.stream, c)).sort((a, b) => b.viewers - a.viewers),
     channels: users.map(c => ({ login: c.login, title: c.displayName, avatar: c.profileImageURL, live: !!c.stream }))
       .sort((a, b) => (b.live - a.live) || a.title.localeCompare(b.title)),
@@ -373,7 +444,7 @@ const resolveTw = (ref) => cached('res:' + ref, ref.startsWith('live:') ? 5 * 60
   const url = ref.startsWith('live:') ? `https://www.twitch.tv/${ref.slice(5)}` : `https://www.twitch.tv/videos/${ref.slice(4)}`;
   let out;
   // with a connected account yt-dlp uses the session (subscriber-only content, possible limits for anonymous users)
-  const ck = fs.existsSync(accounts.TW_COOKIES) ? ['--cookies', accounts.TW_COOKIES] : [];
+  const ck = fs.existsSync(P().acc.TW_COOKIES) ? ['--cookies', P().acc.TW_COOKIES] : [];
   try { out = await run(YTDLP, ['--ignore-config', '--no-warnings', '--encoding', 'utf-8', ...ck, '-J', '-f', TW_FORMAT, url], 90000); }
   catch (e) {
     if (/Requested format is not available/i.test(e.stderr || '')) {
@@ -713,7 +784,6 @@ async function thumbFor(full) {
 }
 
 // ---------------------------------------------------------------- streaming to the TV
-let active = null; // ffmpeg process running
 
 // Output frame rate: MPEG-2 only allows standard values, and above
 // 30 fps we halve it (conversion stays well above real time even for live streams).
@@ -801,59 +871,6 @@ function parseNpt(h) {
   return parts.reduce((a, b) => a * 60 + (b || 0), 0);
 }
 
-async function handleStream(req, res, kind, ref, t) {
-  log('TV', req.method, req.url, JSON.stringify(req.headers));
-  const sock = req.socket;
-  const isLive = (kind === 'tw' && ref.startsWith('live:')) || kind === 'pl';
-  const npt = isLive ? null : parseNpt(req.headers['timeseekrange.dlna.org']);
-  let extra = '';
-  if (npt != null) {
-    const dur = now && now.duration ? Math.max(0, now.duration - t) : 0;
-    extra = `TimeSeekRange.dlna.org: npt=${npt.toFixed(3)}-${dur ? dur.toFixed(3) + '/' + dur.toFixed(3) : '*'}\r\n`;
-    t += npt;
-  }
-  if (req.method === 'HEAD') { sock.end(streamHeaders(extra)); return; }
-  if (active) { try { active.kill('SIGKILL'); } catch { } }
-  let closed = false, current = null, headersSent = false;
-  const stop = () => { closed = true; if (current) try { current.kill('SIGKILL'); } catch { } };
-  sock.on('close', stop);
-  sock.on('error', stop);
-
-  let liveRestarts = 0;
-  for (let attempt = 1; attempt <= 3 && !closed; attempt++) {
-    let args;
-    try {
-      if (attempt === 3 && kind === 'yt') memo.delete('res:' + ref); // last attempt: fresh URLs
-      args = await buildFfmpeg(kind, ref, t);
-    } catch (e) { log('stream error', e.message, e.stderr || ''); break; }
-    if (closed) return;
-    const ff = spawn(FFMPEG, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    current = active = ff;
-    let err = '', gotData = false;
-    ff.stderr.on('data', d => { err = (err + d).slice(-1000); });
-    ff.stdout.once('data', () => {
-      gotData = true;
-      if (!headersSent) { sock.write(streamHeaders(extra)); headersSent = true; }
-    });
-    ff.stdout.pipe(sock, { end: false });
-    const code = await new Promise(r => ff.on('close', r));
-    if (active === ff) active = null;
-    log('ffmpeg end', `attempt ${attempt}`, code, gotData ? 'data sent' : 'no data', err.trim().slice(-300));
-    if (closed) break;                              // the TV closed the connection
-    if (gotData && isLive && liveRestarts < 30) {
-      // live stream interrupted (e.g. stream change during an ad): restart immediately
-      // with a fresh address, keeping on writing to the same connection
-      liveRestarts++; attempt = 0; memo.delete('res:' + ref);
-      log('live: restarting conversion', liveRestarts);
-      continue;
-    }
-    if (gotData) break;                            // finished normally
-    await new Promise(r => setTimeout(r, 1000));    // failed immediately: retry
-  }
-  if (!headersSent && !sock.destroyed) sock.end('HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n');
-  else sock.end();
-}
-
 // ---------------------------------------------------------------- TV control (UPnP)
 // Plain HTTP request with "Connection: close": the TV does not close
 // connections by itself and fetch() would wait for seconds.
@@ -877,150 +894,15 @@ function tvRequest(url, { method = 'GET', headers = {}, body = null, timeout = 8
   });
 }
 
-let tv = null; // { base, services: {AVTransport, RenderingControl} , name }
-// DLNA description of a device: services (with their control addresses) and name
-async function readDesc(desc) {
-  const r = await tvRequest(desc, { timeout: 5000 });
-  const xml = r.text;
-  const base = new URL(desc).origin;
-  const services = {};
-  for (const m of xml.matchAll(/<service>([\s\S]*?)<\/service>/g)) {
-    const type = (m[1].match(/<serviceType>([^<]+)/) || [])[1] || '';
-    const ctl = (m[1].match(/<controlURL>([^<]+)/) || [])[1] || '';
-    const name = type.split(':')[3];
-    if (name) services[name] = { type, url: new URL(ctl, base + '/').href };
-  }
-  return { base, services, host: new URL(desc).hostname, name: (xml.match(/<friendlyName>([^<]+)/) || [])[1] || 'TV', model: (xml.match(/<modelName>([^<]+)/) || [])[1] || '' };
-}
-// TV discovery on the network (SSDP): DLNA TVs answer the "MediaRenderer" request.
-// The request is sent from every network adapter of the PC; if config.json has "tvName", the TV with that name wins.
-function ssdpSearch(timeout = 3000) {
-  const dgram = require('dgram');
-  const msg = Buffer.from('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 2\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n');
-  const nets = Object.values(os.networkInterfaces()).flat().filter(n => n && n.family === 'IPv4' && !n.internal);
-  const found = new Set();
-  return new Promise(resolve => {
-    const socks = nets.map(n => {
-      const s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-      s.on('error', () => { try { s.close(); } catch { } });
-      s.on('message', m => { const l = /^location:\s*(\S+)/im.exec(m.toString()); if (l) found.add(l[1]); });
-      s.bind(0, n.address, () => { for (let k = 0; k < 2; k++) s.send(msg, 1900, '239.255.255.250', () => { }); });
-      return s;
-    });
-    setTimeout(() => { for (const s of socks) { try { s.close(); } catch { } } resolve([...found]); }, timeout);
-  });
-}
-async function discoverTv() {
-  const locs = await ssdpSearch();
-  const tvs = [];
-  for (const loc of locs) {
-    try { const d = await readDesc(loc); if (d.services.AVTransport && d.services.RenderingControl) tvs.push({ desc: loc, ...d }); } catch { }
-  }
-  log(`TV search: ${tvs.length ? tvs.map(t => `${t.name} (${t.host})`).join(', ') : 'no DLNA TV found'}`);
-  const want = String(CONF.tvName || '').toLowerCase();
-  const pick = (want && tvs.find(t => (t.name + ' ' + t.model).toLowerCase().includes(want))) || tvs[0];
-  if (!pick) throw new Error('TV not found on the network: turn it on (or set its address in App/config.json)');
-  try { fs.writeFileSync(TV_FOUND, JSON.stringify({ desc: pick.desc, name: pick.name, at: Date.now() })); } catch { }
-  return pick.desc;
-}
-// with the TV off its status is asked often: at most one network search every 30 seconds
-let tvSearching = null, tvSearchFail = null;
-function searchTv() {
-  if (tvSearching) return tvSearching;
-  if (tvSearchFail && Date.now() - tvSearchFail.at < 30000) return Promise.reject(tvSearchFail.err);
-  tvSearching = discoverTv().then(d => { tvSearchFail = null; return d; })
-    .catch(err => { tvSearchFail = { at: Date.now(), err }; throw err; })
-    .finally(() => { tvSearching = null; });
-  return tvSearching;
-}
-async function tvInfo() {
-  if (tv) return tv;
-  const configured = !!(process.env.TV_DESC || (CONF.tv && CONF.tv !== 'auto'));
-  if (!TV_DESC) TV_DESC = await searchTv();
-  try { tv = await readDesc(TV_DESC); }
-  catch (e) {
-    if (configured) throw e;
-    // the TV found last time does not answer (off or new address): search again
-    TV_DESC = await searchTv();
-    tv = await readDesc(TV_DESC);
-  }
-  return tv;
-}
-// address of the PC as seen by the TV (or the first one on the network, if the TV is not known yet)
-const myIp = () => lanIpFor(tv ? tv.host : TV_DESC ? new URL(TV_DESC).hostname : '');
-
-async function soap(service, action, args = {}) {
-  const t = await tvInfo();
-  const s = t.services[service];
-  if (!s) throw new Error(`service ${service} not available`);
-  const body = Object.entries({ InstanceID: 0, ...args }).map(([k, v]) => `<${k}>${xmlEsc(v)}</${k}>`).join('');
-  const env = `<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:${action} xmlns:u="${s.type}">${body}</u:${action}></s:Body></s:Envelope>`;
-  const r = await tvRequest(s.url, {
-    method: 'POST', body: env,
-    headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPAction: `"${s.type}#${action}"` },
-  });
-  const text = r.text;
-  if (r.status < 200 || r.status >= 300) throw new Error(`${action}: HTTP ${r.status} ${(text.match(/<errorDescription>([^<]*)/) || [])[1] || ''}`);
-  const out = {};
-  for (const m of text.matchAll(/<(\w+)>([^<]*)<\/\1>/g)) out[m[1]] = m[2];
-  return out;
-}
-
-let now = null; // what the TV is playing: { kind, ref, title, thumb, duration, offset, channel }
-
-async function playOnTv(item, t = 0) {
-  const info = await tvInfo();
-  const ip = lanIpFor(info.host);
-  let title = item.title, duration = item.duration || 0, live = false;
-  if (item.kind === 'yt') {
-    const r = await resolveYt(item.ref);
-    title = title || r.title; duration = r.duration || duration;
-  } else if (item.kind === 'tw') {
-    const r = await resolveTw(item.ref);
-    title = title || r.title; duration = r.duration; live = r.live; if (live) t = 0;
-  } else if (item.kind === 'pl') {
-    duration = 0; live = true; t = 0;
-  } else if (item.kind === 'plv') {
-    duration = (await resolvePluto(item.ref, true)).duration || item.duration || 0;
-  } else {
-    const p = await probe(safeLibPath(item.ref)); duration = p.duration;
-  }
-  const refEnc = item.kind === 'yt' ? item.ref : Buffer.from(item.ref, 'utf8').toString('base64url');
-  const url = `http://${ip}:${PORT}/stream/${item.kind}/${refEnc}.mpg?t=${Math.floor(t)}&n=${Date.now() % 100000}`;
-  const meta = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">` +
-    `<item id="revivetv" parentID="0" restricted="1"><dc:title>${xmlEsc(title)}</dc:title><upnp:class>object.item.videoItem</upnp:class>` +
-    `<res protocolInfo="http-get:*:video/mpeg:${DLNA_FEATURES}"${duration ? ` duration="${hms(duration - t)}.000"` : ''}>${xmlEsc(url)}</res></item></DIDL-Lite>`;
-  lastAction = Date.now();
-  try { await soap('AVTransport', 'Stop'); } catch { /* already stopped */ }
-  await soap('AVTransport', 'SetAVTransportURI', { CurrentURI: url, CurrentURIMetaData: meta });
-  await soap('AVTransport', 'Play', { Speed: 1 });
-  now = { kind: item.kind, ref: item.ref, title, thumb: item.thumb || null, channel: item.channel || '', duration, offset: t, live, started: Date.now() };
-  log('play', item.kind, item.ref, 't=' + t);
-  return now;
-}
-
-async function tvStatus() {
-  const [ti, pi, vol] = await Promise.all([
-    soap('AVTransport', 'GetTransportInfo'),
-    soap('AVTransport', 'GetPositionInfo').catch(() => ({})),
-    soap('RenderingControl', 'GetVolume', { Channel: 'Master' }).catch(() => ({})),
-  ]);
-  const rel = parseHms(pi.RelTime);
-  return {
-    tv: (await tvInfo()).name, volume: vol.CurrentVolume != null ? Number(vol.CurrentVolume) : null,
-    // with the "fake" pause the TV keeps receiving the stream, but for the app the video is paused
-    state: session.splicer && session.paused && ti.CurrentTransportState === 'PLAYING' ? 'PAUSED_PLAYBACK' : ti.CurrentTransportState,
-    now: session.splicer ? sessionNow() : now && { ...now, position: now.offset + rel },
-  };
-}
-
 // ---------------------------------------------------------------- SmartTV mode
 // In SmartTV mode, when nothing is playing the TV shows a screen generated by the PC
 // (clock, date, suggestions from your Home) instead of going back to the TV channels.
 const SETTINGS = path.join(__dirname, 'settings.json');
-let settings = { smart: false };
+let settings = {};
 try { settings = { ...settings, ...JSON.parse(fs.readFileSync(SETTINGS, 'utf8')) }; } catch { }
 const saveSettings = () => fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2));
+migrateToProfiles(settings, saveSettings);
+for (const p of profiles) loadProfile(p.id);          // accounts of every profile (cookie renewal)
 
 const IDLE = {
   time: path.join(CACHE, 'idle-time.txt'), date: path.join(CACHE, 'idle-date.txt'),
@@ -1067,47 +949,67 @@ const fpath = p => p.replace(/\\/g, '/').replace(/:/g, '\\:');
 const FONT = n => `fontfile='C\\:/Windows/Fonts/${n}'`;
 const textf = (file, opts) => `drawtext=${opts}:textfile='${fpath(file)}':reload=1:expansion=none`;
 
-// Home screen: clock and date in the center, weather top right and, at the bottom, suggestion
-// cards that slide in one at a time (prepared in advance by buildHomeAssets).
-let homeAssets = null;          // { weather: png|null, cards: [png], key }
-const CARD_SEC = 8;             // seconds per card
+/// Home screen: clock and date (with the weather beside them, past a thin line), the profile that
+// uses the TV top right and, at the bottom centre, suggestion cards that fade in and out one at a
+// time (prepared in advance by buildHomeAssets).
+// home graphics: homeAssetsFor(profile) -> { weather, profile, cards, clip, key } (see buildHomeAssets)
+const CARD_FRAMES = 240;                         // frames per card (a whole number: no drift)
+const CARD_SEC = CARD_FRAMES * 1001 / 30000;     // = 8.008 seconds
+const CARD_FADE = 0.6;
+const CLOCK_R = 1060;                            // with the weather: clock and date right-aligned here
 function homeArgs(opts = {}) {
-  const A = homeAssets || { weather: null, cards: [] };
-  const cards = A.cards || [];
+  const A = opts.assets || { weather: null, profile: null, cards: [], clip: null };
+  const n = A.clip ? (A.cards || []).length : 0;
+  const wx = !!A.weather;
+  const clockX = wx ? `${CLOCK_R}-tw` : '(w-tw)/2';
   const vf = [S_BG,
-    `drawtext=${FONT('seguisb.ttf')}:text='ReviveTV':fontsize=45:fontcolor=0xA9B4FF:x=96:y=78`,
-    A.weather ? null : `drawtext=${FONT('segoeui.ttf')}:text='SmartTV':fontsize=36:fontcolor=0xFFFFFF@0.55:x=w-tw-96:y=84`,
-    textf(IDLE.time, `${FONT('segoeuil.ttf')}:fontsize=${cards.length ? 270 : 300}:fontcolor=white:x=(w-tw)/2:y=h*${cards.length ? 0.15 : 0.2}`),
-    textf(IDLE.date, `${FONT('segoeui.ttf')}:fontsize=${cards.length ? 60 : 66}:fontcolor=0xD0D4E0:x=(w-tw)/2:y=h*${cards.length ? '0.15+340' : '0.2+380'}`),
-    ...(cards.length ? [] : ['drawbox=x=96:y=ih-225:w=iw-192:h=2:color=white@0.18:t=fill',
+    A.profile ? null : `drawtext=${FONT('seguisb.ttf')}:text='ReviveTV':fontsize=48:fontcolor=0xE4E8FF:x=96:y=76`,
+    A.profile ? null : `drawtext=${FONT('segoeui.ttf')}:text='SmartTV':fontsize=36:fontcolor=0xFFFFFF@0.55:x=w-tw-96:y=84`,
+    textf(IDLE.time, `${FONT('segoeuil.ttf')}:fontsize=${n ? 270 : 300}:fontcolor=white:x=${clockX}:y=h*${n ? '0.15+90' : 0.2}`),
+    textf(IDLE.date, `${FONT('segoeui.ttf')}:fontsize=${n ? 60 : 66}:fontcolor=0xD0D4E0:x=${wx ? `${CLOCK_R}-tw-12` : '(w-tw)/2'}:y=h*${n ? '0.15+352' : '0.2+292'}`),
+    ...(n ? [] : ['drawbox=x=96:y=ih-225:w=iw-192:h=2:color=white@0.18:t=fill',
       textf(IDLE.label, `${FONT('seguisb.ttf')}:fontsize=30:fontcolor=0xA9B4FF:x=96:y=h-192`),
       textf(IDLE.sugg, `${FONT('seguisb.ttf')}:fontsize=51:fontcolor=white:x=96:y=h-147`),
       textf(IDLE.sugg2, `${FONT('segoeui.ttf')}:fontsize=36:fontcolor=white@0.6:x=96:y=h-78`)]),
     'format=yuv420p'].filter(Boolean).join(',');
   const fadeIn = opts.refresh ? '' : ',fade=t=in:st=0:d=0.6';
-  if (!A.weather && !cards.length) {
+  const imgs = [[A.weather, ov.WEATHER_AREA], [A.profile, ov.PROFILE_AREA]].filter(x => x[0]);
+  if (!imgs.length && !n) {
     return [...S_BASE, '-f', 'lavfi', '-i', vf + fadeIn, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-map', '0:v', '-map', '1:a', ...S_OUT];
   }
   const inputs = ['-f', 'lavfi', '-i', vf];
-  const imgs = [A.weather, ...cards].filter(Boolean);
-  for (const f of imgs) inputs.push('-loop', '1', '-framerate', SRATE, '-i', f);
+  for (const [f] of imgs) inputs.push('-loop', '1', '-framerate', SRATE, '-i', f);
+  if (n) inputs.push('-stream_loop', '-1', '-i', A.clip);
   let fc = '', last = '0:v', k = 1;
-  if (A.weather) { fc += `[${last}][${k}:v]overlay=x=${ov.WEATHER_AREA.x}:y=${ov.WEATHER_AREA.y}:shortest=0[w];`; last = 'w'; k++; }
-  // cards: they enter from the right, stay CARD_SEC seconds, exit to the left; dots below
-  const P = cards.length * CARD_SEC, X0 = ov.HOMECARD_AREA.x, Y0 = ov.HOMECARD_AREA.y;
-  cards.forEach((_, i) => {
-    const u = `(mod(t,${P})-${i * CARD_SEC})`;
-    const x = `if(lt(${u},0.7),${X0}+1900*pow(1-${u}/0.7,3),if(gt(${u},${CARD_SEC - 0.7}),${X0}-1400*pow((${u}-${CARD_SEC - 0.7})/0.7,3),${X0}))`;
-    fc += `[${last}][${k}:v]overlay=x='${x}':y=${Y0}:enable='between(${u},0,${CARD_SEC})':shortest=0[c${i}];`;
-    last = `c${i}`; k++;
-  });
-  if (cards.length > 1) {
-    const dots = cards.map((_, i) => `drawbox=x=${X0 + 16 + i * 30}:y=${Y0 + 318}:w=20:h=6:color=white@0.25:t=fill,` +
-      `drawbox=x=${X0 + 16 + i * 30}:y=${Y0 + 318}:w=20:h=6:color=0xA9B4FF:t=fill:enable='between(mod(t,${P}),${i * CARD_SEC},${(i + 1) * CARD_SEC})'`).join(',');
-    fc += `[${last}]${dots}[d];`; last = 'd';
+  imgs.forEach(([, area], i) => { fc += `[${last}][${k}:v]overlay=x=${area.x}:y=${area.y}:shortest=0[i${i}];`; last = `i${i}`; k++; });
+  if (n) {
+    // cards: a single transparent clip (all the cards in a row, with their fades) played in a loop
+    const X0 = ov.HOMECARD_AREA.x, Y0 = ov.HOMECARD_AREA.y;
+    fc += `[${last}][${k}:v]overlay=x=${X0}:y=${Y0}:shortest=0[c];`; last = 'c'; k++;
+    if (n > 1) {
+      const P = n * CARD_SEC, DX = Math.round(960 - (n * 30 - 10) / 2), DY = Y0 + 318;
+      const dots = Array.from({ length: n }, (_, i) => `drawbox=x=${DX + i * 30}:y=${DY}:w=20:h=6:color=white@0.25:t=fill,` +
+        `drawbox=x=${DX + i * 30}:y=${DY}:w=20:h=6:color=0xA9B4FF:t=fill:enable='between(mod(t,${P.toFixed(4)}),${(i * CARD_SEC).toFixed(4)},${((i + 1) * CARD_SEC).toFixed(4)})'`).join(',');
+      fc += `[${last}]${dots}[d];`; last = 'd';
+    }
   }
   fc += `[${last}]format=yuv420p${fadeIn}[v]`;
   return [...S_BASE, ...inputs, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-filter_complex', fc, '-map', '[v]', '-map', `${k}:a`, ...S_OUT];
+}
+// the home cards become one transparent clip (QuickTime RLE): each one fades in and out; the home
+// plays it in a loop (lighter than animating every card in ffmpeg)
+async function buildCardsClip(cards, out) {
+  const n = cards.length, args = [...S_BASE, '-y'];
+  for (const f of cards) args.push('-loop', '1', '-framerate', SRATE, '-i', f);
+  let fc = '';
+  cards.forEach((_, i) => {
+    const fades = `fade=t=in:st=0:d=${CARD_FADE}:alpha=1` + (n > 1 ? `,fade=t=out:st=${(CARD_SEC - CARD_FADE).toFixed(3)}:d=${CARD_FADE}:alpha=1` : '');
+    fc += `[${i}:v]format=rgba,trim=end_frame=${CARD_FRAMES},setpts=PTS-STARTPTS,${fades}[c${i}];`;
+  });
+  fc += cards.map((_, i) => `[c${i}]`).join('') + `concat=n=${n}:v=1:a=0[v]`;
+  args.push('-filter_complex', fc, '-map', '[v]', '-c:v', 'qtrle', '-pix_fmt', 'argb', '-r', SRATE, out);
+  await run(FFMPEG, args, 120000);
+  return out;
 }
 
 // Cover for the "coming up" card: downloaded to the cache (ffmpeg does not repeat remote images)
@@ -1246,7 +1148,8 @@ async function itemArgs(item, t, opts = {}) {
     // subtitles: chosen for this video, otherwise the preferred language (last choice)
     const subs = r.subs || [];
     let sub = item.sub === 'off' ? null : subs.find(x => x.id === item.sub);
-    if (!sub && item.sub === undefined && settings.subLang) sub = subs.find(x => x.lang === settings.subLang && x.id.startsWith('m:')) || subs.find(x => x.lang === settings.subLang);
+    const subLang = P().settings.subLang;
+    if (!sub && item.sub === undefined && subLang) sub = subs.find(x => x.lang === subLang && x.id.startsWith('m:')) || subs.find(x => x.lang === subLang);
     tracks = { audio: [], subs, audioSel: null, sub };
     // start inside a segment to skip: start from its end
     const inside = segments.find(s => t >= s.start - 0.5 && t < s.end - 0.5);
@@ -1330,13 +1233,7 @@ async function itemArgs(item, t, opts = {}) {
         if (f) subFilter = subF(f);
         else {
           tracks.note = 'Preparing subtitles: they will appear shortly';
-          job.then(() => {
-            const it = session.item;
-            if (it && it.kind === 'file' && it.ref === item.ref && !session.paused && !session.loading && it.tracks && it.tracks.pendingSub === s.id) {
-              log('subtitles ready: adding them to the movie on air');
-              sessionPlay(it, sessionPosition(), false, { resume: true, next: it.next || null }).catch(() => { });
-            }
-          }).catch(e => log('subtitles', e.message));
+          job.then(() => { for (const T of tvs.values()) T.subReady(item.ref, s.id); }).catch(e => log('subtitles', e.message));
         }
       }
       if (subFilter || bitmapSub) tracks.subSel = s.id; else tracks.pendingSub = s.id;
@@ -1409,10 +1306,441 @@ async function itemArgs(item, t, opts = {}) {
 }
 const chapterAt = (chapters, pos) => { let c = null; for (const x of chapters || []) if (x.start <= pos + 0.5) c = x; return c; };
 
+// ---------------------------------------------------------------- "Continue watching"
+// Every 10 s the position of the on-demand video being played is saved, in the profile that started
+// it (App/profiles/<id>/history.json). A finished video (or past 95%) leaves the list.
+const VOD_KINDS = ['yt', 'file', 'tw', 'plv', 'raiv', 'la7v'];
+function recordProgress(it, pos) {
+  if (!it || it.live || !VOD_KINDS.includes(it.kind) || !(it.duration > 60)) return;
+  const pr = P(it.pid), key = it.kind + ':' + it.ref;
+  const old = pr.history.find(h => h.key === key);
+  pr.history = pr.history.filter(h => h.key !== key);
+  if (pos / it.duration > 0.95) { pr.saveHistory(); return; }            // finished
+  if (pos < 15 && !old) return;                                          // just started
+  pr.history.unshift({ key, kind: it.kind, ref: it.ref, title: it.title, thumb: it.thumb, channel: it.channel, duration: it.duration,
+    position: Math.floor(pos), updatedAt: Date.now() });
+  pr.history = pr.history.slice(0, 40);
+  pr.saveHistory();
+}
+function finishProgress(it) {
+  if (!it) return;
+  const pr = P(it.pid), key = it.kind + ':' + it.ref;
+  if (pr.history.some(h => h.key === key)) { pr.history = pr.history.filter(h => h.key !== key); pr.saveHistory(); }
+}
+
+// ---------------------------------------------------------------- general Home (all sources)
+const feed = () => cached(pkey('feed'), 60e3, async () => {
+  const safe = (p, label) => p.catch(e => { log('general home,', label, e.message); return null; });
+  const [yt, tw, pl, plv, lib, rai] = await Promise.all([
+    safe(getHome(), 'youtube'), safe(twitchLive(), 'twitch'), safe(plutoChannels(), 'pluto'), safe(plutoVodCatalog(), 'pluto vod'),
+    safe((async () => {
+      const out = [];
+      for (const l of LIBRARIES) {
+        for (const x of listLibrary(l)) {
+          if (x.kind === 'file') out.push(x);
+          else for (const y of listLibrary(x.path)) if (y.kind === 'file') { out.push(y); break; }
+          if (out.length >= 12) break;
+        }
+      }
+      return out.map(x => ({ kind: 'file', ref: x.path, title: x.title, thumb: x.thumb, channel: 'Library' }));
+    })(), 'library'), safe(it7.raiLive(), 'rai'),
+  ]);
+  const sections = [];
+  if (yt && yt.items.length) sections.push({ id: 'yt', title: 'Recommended for you', source: 'YouTube', tab: 'youtube', items: yt.items.slice(0, 15).map(v => ({ ...v, ref: v.id })) });
+  if (rai && rai.length) sections.push({ id: 'rai', title: 'Live on Rai', source: 'RaiPlay', tab: 'tv', items: rai.filter(c => !/radio|4k/i.test(c.channel)).slice(0, 12) });
+  if (tw && tw.length) sections.push({ id: 'tw', title: 'Live on Twitch', source: 'Twitch', tab: 'twitch', items: tw.slice(0, 12) });
+  if (pl && pl.channels.length) {
+    const featured = pl.channels.filter(c => c.thumb && c.title !== c.channel).slice(0, 14);
+    sections.push({ id: 'pl', title: 'On now on Pluto TV', source: 'Pluto TV', tab: 'pluto', items: featured });
+  }
+  if (plv && plv.length) {
+    const cat = plv.find(c => /featured|popular|trending|primo piano|popolar|consigliat/i.test(c.name)) || plv[0];
+    sections.push({ id: 'plv', title: `Free movies and series · ${cat.name}`, source: 'Pluto TV', tab: 'pluto', items: cat.items.slice(0, 14) });
+  }
+  if (lib && lib.length) sections.push({ id: 'lib', title: 'From your library', source: 'Library', tab: 'library', items: lib });
+  return sections;
+});
+
+// ---------------------------------------------------------------- weather (Open-Meteo: free, no sign-up)
+const WMO = [[[0], 'Clear', '☀'], [[1], 'Mostly clear', '⛅'], [[2], 'Partly cloudy', '⛅'], [[3], 'Overcast', '☁'], [[45, 48], 'Fog', '☁'],
+  [[51, 53, 55, 56, 57], 'Drizzle', '☂'], [[61, 63, 65, 66, 67], 'Rain', '☂'], [[71, 73, 75, 77, 85, 86], 'Snow', '❄'], [[80, 81, 82], 'Showers', '☔'], [[95, 96, 99], 'Thunderstorm', '⚡']];
+async function geocodeCity(name) {
+  const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=1&language=${PREF_LANG}&format=json&name=${encodeURIComponent(name)}`, { signal: AbortSignal.timeout(8000) });
+  const j = await r.json();
+  const g = j.results && j.results[0];
+  if (!g) throw new Error('city not found');
+  return { name: g.name, region: g.admin1 || '', country: g.country_code || '', lat: g.latitude, lon: g.longitude };
+}
+const weatherNow = () => cached('weather', 20 * 60e3, async () => {
+  const loc = settings.weatherLoc;
+  if (!loc) return null;
+  const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto`, { signal: AbortSignal.timeout(8000) });
+  const j = await r.json();
+  const c = j.current || {}, d = j.daily || {};
+  const w = WMO.find(x => x[0].includes(c.weather_code)) || [[], 'Variable', '⛅'];
+  const icon = c.weather_code === 0 && c.is_day === 0 ? '☾' : w[2];
+  return { city: loc.name, temp: c.temperature_2m, code: c.weather_code, label: w[1], icon, max: (d.temperature_2m_max || [c.temperature_2m])[0], min: (d.temperature_2m_min || [c.temperature_2m])[0] };
+});
+
+// TV home graphics: weather and suggestion cards (YouTube, Rai on air, Pluto, Twitch)
+// sources that can be hidden (app tabs) and which one each content type belongs to
+const SOURCE_TABS = ['youtube', 'twitch', 'pluto', 'tv', 'library'];
+const KIND_TAB = { yt: 'youtube', tw: 'twitch', pl: 'pluto', plv: 'pluto', pls: 'pluto', rai: 'tv', raiv: 'tv', raiprog: 'tv', la7v: 'tv', file: 'library' };
+// one build at a time per profile (with the cards from that profile's YouTube Home)
+const homeBuilding = new Map();     // pid -> 'busy' | 'again'
+function buildHomeAssets(pid) {
+  const id = profileById(pid).id;
+  if (homeBuilding.has(id)) { homeBuilding.set(id, 'again'); return; }
+  homeBuilding.set(id, 'busy');
+  withProfile(id, () => buildHomeAssetsIn(id)).finally(() => {
+    const again = homeBuilding.get(id) === 'again';
+    homeBuilding.delete(id);
+    if (again) setTimeout(() => buildHomeAssets(id), 100);
+  });
+}
+async function buildHomeAssetsIn(pid) {
+  try {
+    const homeAssets = homeAssetsBy.get(pid);
+    const safe = p => p.catch(() => null);
+    const [yt, rai, pl, tw, wx] = await Promise.all([safe(getHome()), safe(it7.raiLive()), safe(plutoChannels()), safe(twitchLive()), safe(weatherNow())]);
+    const ytItems = ((yt && yt.items) || []).filter(v => v.duration > 60).slice(0, 3).map(v => ({ kind: 'yt', ref: v.id, title: v.title, channel: v.channel, thumb: v.thumb, label: 'From your Home' }));
+    const raiNow = ((rai || []).find(c => c.ref === 'rai1') || null);
+    const plNow = pl && pl.channels ? pl.channels.find(c => c.thumb && c.title !== c.channel) : null;
+    const twNow = tw && tw[0] ? tw[0] : null;
+    const picks = [ytItems[0], raiNow && { ...raiNow, label: 'On TV now', live: true }, ytItems[1], plNow && { ...plNow, label: 'On now on Pluto TV', live: true },
+      ytItems[2], twNow && { ...twNow, label: 'Live on Twitch', live: true }].filter(Boolean)
+      .filter(x => !(P().settings.hidden || []).includes(KIND_TAB[x.kind])).slice(0, 6);       // hidden sources: no cards
+    const me = profileById(pid), photo = profilePhoto(me);
+    const key = JSON.stringify([picks.map(p => p.kind + p.ref + p.title), wx && [Math.round(wx.temp), wx.icon, Math.round(wx.max), Math.round(wx.min), wx.city], [me.name, me.color, me.photo]]);
+    if (homeAssets && homeAssets.key === key) return;
+    const cards = [];
+    for (const p of picks) {
+      const thumb = await cardThumb(p).catch(() => null);
+      const png = await ov.render(ov.homeCardSpec({ ...p, thumb }), OV_DIR, ov.HOMECARD_AREA).catch(() => null);
+      // copy with its own name: ov.render PNGs are reused in rotation
+      if (png) { const f = path.join(OV_DIR, `home-card-${cards.length}-${Date.now() % 1e6}.png`); fs.copyFileSync(png, f); cards.push(f); }
+    }
+    let weather = null;
+    if (wx) {
+      const png = await ov.render(ov.weatherSpec(wx), OV_DIR, ov.WEATHER_AREA).catch(() => null);
+      if (png) { weather = path.join(OV_DIR, `home-weather-${Date.now() % 1e6}.png`); fs.copyFileSync(png, weather); }
+    }
+    const stamp = Date.now() % 1e6;
+    let profile = null;
+    {
+      const png = await ov.render(ov.profileSpec({ name: me.name, color: me.color, photo }), OV_DIR, ov.PROFILE_AREA).catch(() => null);
+      if (png) { profile = path.join(OV_DIR, `home-profile-${stamp}.png`); fs.copyFileSync(png, profile); }
+    }
+    let clip = null;
+    if (cards.length) clip = await buildCardsClip(cards, path.join(OV_DIR, `home-cards-${pid}-${stamp}.mov`)).catch(e => { log('home: cards clip', e.message); return null; });
+    const old = homeAssets;
+    homeAssetsBy.set(pid, { weather, profile, cards, clip, key });
+    log(`TV home (${pid}): ${cards.length} suggestions${wx ? `, weather ${Math.round(wx.temp)}° ${wx.city}` : ''}`);
+    // the TVs showing this profile's home refresh it by themselves (without fading from black)
+    for (const T of tvs.values()) T.refreshHome(pid);
+    // old files are removed after a while (the previous home's ffmpeg might still be reading them)
+    if (old) setTimeout(() => { for (const f of [old.weather, old.profile, old.clip, ...old.cards]) if (f) fs.unlink(f, () => { }); }, 120000);
+  } catch (e) { log('TV home', e.message); }
+}
+// every 10 minutes: the homes of the profiles used by the TVs in SmartTV mode
+const rebuildHomes = () => { for (const id of new Set(tvConfs.filter(c => c.smart).map(c => profileById(c.profile).id))) buildHomeAssets(id); };
+setTimeout(rebuildHomes, 8000);
+setInterval(rebuildHomes, 10 * 60e3);
+
+// ---------------------------------------------------------------- shared links
+// recognizes a link (also inside some text, as apps share it) and turns it into content
+async function sharedItem(text) {
+  const m = String(text || '').match(/https?:\/\/[^\s<>"']+/);
+  if (!m) return null;
+  let url; try { url = new URL(m[0]); } catch { return null; }
+  const host = url.hostname.replace(/^(www|m|music)\./, '');
+  const secs = v => { if (!v) return 0; if (/^\d+$/.test(v)) return +v; const r = v.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/); return r ? (+r[1] || 0) * 3600 + (+r[2] || 0) * 60 + (+r[3] || 0) : 0; };
+  // YouTube
+  let id = null;
+  if (host === 'youtu.be') id = url.pathname.slice(1, 12);
+  else if (host === 'youtube.com') id = url.searchParams.get('v') || (url.pathname.match(/^\/(?:shorts|live|embed|v)\/([\w-]{11})/) || [])[1];
+  if (id && /^[\w-]{11}$/.test(id)) {
+    const item = { kind: 'yt', ref: id, title: '', thumb: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`, channel: '', t: secs(url.searchParams.get('t') || url.searchParams.get('start')) };
+    try {
+      const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=' + id)}`, { signal: AbortSignal.timeout(4000) });
+      if (r.ok) { const j = await r.json(); item.title = j.title || ''; item.channel = j.author_name || ''; }
+    } catch { }
+    return item;
+  }
+  // Twitch: live channel or past video
+  if (host === 'twitch.tv') {
+    const v = url.pathname.match(/^\/(?:[A-Za-z0-9_]+\/)?(?:videos|v)\/(\d{1,15})/);
+    if (v) return { kind: 'tw', ref: 'vod:' + v[1], title: '', thumb: null, channel: '', t: secs(url.searchParams.get('t')) };
+    const c = url.pathname.match(/^\/([A-Za-z0-9_]{2,30})\/?$/);
+    const reserved = ['directory', 'videos', 'settings', 'downloads', 'jobs', 'turbo', 'search', 'login', 'signup', 'p', 'subscriptions', 'inventory', 'wallet', 'drops'];
+    if (c && !reserved.includes(c[1].toLowerCase())) {
+      const login = c[1].toLowerCase();
+      return { kind: 'tw', ref: 'live:' + login, title: login, thumb: `https://static-cdn.jtvnw.net/previews-ttv/live_user_${login}-640x360.jpg`, channel: login, t: 0 };
+    }
+    return null;
+  }
+  // RaiPlay (live channel or video) and La7 (episode)
+  if (host === 'raiplay.it') {
+    const d = url.pathname.match(/^\/dirette\/([a-z0-9]{2,20})\/?$/);
+    if (d) return { kind: 'rai', ref: d[1], title: '', thumb: null, channel: 'RaiPlay', t: 0 };
+    const pth = url.pathname.replace(/\.json$/, '.html');
+    if (it7.validRef('raiv', pth)) {
+      const v = await it7.raiVideo(pth.replace(/\.html$/, '.json')).catch(() => null);
+      return { kind: 'raiv', ref: pth, title: v ? v.title : '', thumb: v ? v.thumb : null, channel: v ? v.channel : 'RaiPlay', t: 0 };
+    }
+    return null;
+  }
+  if (host === 'la7.it' || host === 'la7play.it') {
+    const pth = url.pathname.replace(/\/$/, '');
+    return it7.validRef('la7v', pth) ? { kind: 'la7v', ref: pth, title: '', thumb: null, channel: 'La7', t: 0 } : null;
+  }
+  // Pluto TV: channel or movie (the address contains the id)
+  if (host === 'pluto.tv') {
+    const pid = (url.pathname.match(/[a-f0-9]{24}/) || [])[0];
+    if (!pid) return null;
+    if (/\/live-tv\//.test(url.pathname)) return { kind: 'pl', ref: pid, title: '', thumb: `https://images.pluto.tv/channels/${pid}/featuredImage.jpg?w=640`, channel: 'Pluto TV', t: 0 };
+    if (/\/movies\//.test(url.pathname)) return { kind: 'plv', ref: pid, title: '', thumb: `https://images.pluto.tv/episodes/${pid}/featuredImage.jpg?w=640`, channel: 'Pluto TV', t: 0 };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- TVs on the network
+// The server can drive several TVs at once: every TV has its own instance (createTv) with its own
+// DLNA state, continuous stream, current video and periodic checks. The app picks the TV with the
+// X-TV header; the TV asks for its streams with ?tv=<id> in the address.
+// App/tvs.json: [{ id, desc, udn, name, label, model, host, smart, profile }]
+//   label: name given in the app; smart: that TV's SmartTV mode; profile: the profile of the last
+//   phone that connected to it or sent it something (suggested home and autoplay).
+const TVS_FILE = path.join(__dirname, 'tvs.json');
+let tvConfs = [];
+try { tvConfs = JSON.parse(fs.readFileSync(TVS_FILE, 'utf8').replace(/^\uFEFF/, '')); } catch { }
+const saveTvs = () => fs.writeFileSync(TVS_FILE, JSON.stringify(tvConfs, null, 2));
+const tvs = new Map();                                     // id -> instance
+const logAll = log;
+
+// DLNA description of a device: services (with their control addresses), name, identifier
+async function readDesc(desc) {
+  const r = await tvRequest(desc, { timeout: 5000 });
+  const xml = r.text;
+  const base = new URL(desc).origin;
+  const services = {};
+  for (const m of xml.matchAll(/<service>([\s\S]*?)<\/service>/g)) {
+    const type = (m[1].match(/<serviceType>([^<]+)/) || [])[1] || '';
+    const ctl = (m[1].match(/<controlURL>([^<]+)/) || [])[1] || '';
+    const name = type.split(':')[3];
+    if (name) services[name] = { type, url: new URL(ctl, base + '/').href };
+  }
+  return { base, services, host: new URL(desc).hostname, name: (xml.match(/<friendlyName>([^<]+)/) || [])[1] || 'TV',
+    model: (xml.match(/<modelName>([^<]+)/) || [])[1] || '', udn: ((xml.match(/<UDN>([^<]+)/) || [])[1] || '').replace(/^uuid:/i, '') };
+}
+// TV discovery on the network (SSDP): DLNA TVs answer the "MediaRenderer" request.
+// The request is sent from every network adapter of the PC.
+function ssdpSearch(timeout = 3000) {
+  const dgram = require('dgram');
+  const msg = Buffer.from('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 2\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n');
+  const nets = Object.values(os.networkInterfaces()).flat().filter(n => n && n.family === 'IPv4' && !n.internal);
+  const found = new Set();
+  return new Promise(resolve => {
+    const socks = nets.map(n => {
+      const so = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      so.on('error', () => { try { so.close(); } catch { } });
+      so.on('message', m => { const l = /^location:\s*(\S+)/im.exec(m.toString()); if (l) found.add(l[1]); });
+      so.bind(0, n.address, () => { for (let k = 0; k < 2; k++) so.send(msg, 1900, '239.255.255.250', () => { }); });
+      return so;
+    });
+    setTimeout(() => { for (const so of socks) { try { so.close(); } catch { } } resolve([...found]); }, timeout);
+  });
+}
+const tvIdOf = d => (d.udn ? d.udn.replace(/[^A-Za-z0-9]/g, '').slice(-12) : d.host.replace(/\./g, '-')).toLowerCase();
+// looks for TVs on the network, adds the new ones to the list and updates the address of the known ones
+let searching = null;
+function searchTvs() {
+  if (searching) return searching;
+  searching = (async () => {
+    const locs = await ssdpSearch();
+    const found = [];
+    for (const loc of locs) {
+      try {
+        const d = await readDesc(loc);
+        if (!d.services.AVTransport || !d.services.RenderingControl) continue;
+        found.push(d.name);
+        let c = tvConfs.find(x => (d.udn && x.udn === d.udn) || x.desc === loc);
+        if (c) { if (c.desc !== loc) { log('TV', c.name, 'has a new address:', loc); c.desc = loc; c.host = d.host; const T = tvs.get(c.id); if (T) T.reset(); } c.udn = d.udn || c.udn; c.name = d.name; c.model = d.model; }
+        else { c = { id: tvIdOf(d), desc: loc, udn: d.udn, name: d.name, model: d.model, host: d.host, smart: false, profile: null }; tvConfs.push(c); tvs.set(c.id, createTv(c)); log('TV found and added:', d.name, d.host); }
+      } catch { /* not a TV, or not answering */ }
+    }
+    saveTvs();
+    log(`TV search: ${found.length ? found.join(', ') : 'no DLNA TV found'}`);
+    return found;
+  })().finally(() => { searching = null; });
+  return searching;
+}
+// a TV does not answer at its address: at most one search every 60 seconds
+let refindAt = 0;
+function refindTv() { if (Date.now() - refindAt > 60000) { refindAt = Date.now(); searchTvs().catch(() => { }); } }
+// the TV a request is about: ?tv= (streams), X-TV header (app), the TV's own address, the one named
+// in config.json ("tvName"), the first one
+function tvFor(req, u) {
+  const id = u.searchParams.get('tv') || req.headers['x-tv'];
+  if (id && tvs.has(id)) return tvs.get(id);
+  const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  const byIp = tvConfs.find(c => c.host === ip);
+  if (byIp) return tvs.get(byIp.id);
+  const want = String(CONF.tvName || '').toLowerCase();
+  const named = want && tvConfs.find(c => `${c.label || ''} ${c.name} ${c.model}`.toLowerCase().includes(want));
+  return (named && tvs.get(named.id)) || tvs.values().next().value || null;
+}
+// address of the PC as seen by the TVs (or the first one on the network, if no TV is known yet)
+const myIp = () => lanIpFor(tvConfs[0] ? tvConfs[0].host : '');
+
+// the TV home per profile (cards from the profile's YouTube Home, the profile's hidden sources)
+const homeAssetsBy = new Map();
+function homeAssetsFor(pid) {
+  const id = profileById(pid).id;
+  if (!homeAssetsBy.has(id)) buildHomeAssets(id);
+  return homeAssetsBy.get(id) || null;
+}
+
+function createTv(conf) {
+const log = (...a) => logAll(`[${conf.label || conf.name || conf.id}]`, ...a);
+const timers = [];
+const every = (fn, ms) => { const h = setInterval(fn, ms); timers.push(h); return h; };
+const homeArgsT = (o = {}) => homeArgs({ ...o, assets: homeAssetsFor(conf.profile) });
+let lastOk = 0;
+let active = null; // ffmpeg process running
+
+async function handleStream(req, res, kind, ref, t) {
+  log('TV', req.method, req.url, JSON.stringify(req.headers));
+  const sock = req.socket;
+  const isLive = (kind === 'tw' && ref.startsWith('live:')) || kind === 'pl';
+  const npt = isLive ? null : parseNpt(req.headers['timeseekrange.dlna.org']);
+  let extra = '';
+  if (npt != null) {
+    const dur = now && now.duration ? Math.max(0, now.duration - t) : 0;
+    extra = `TimeSeekRange.dlna.org: npt=${npt.toFixed(3)}-${dur ? dur.toFixed(3) + '/' + dur.toFixed(3) : '*'}\r\n`;
+    t += npt;
+  }
+  if (req.method === 'HEAD') { sock.end(streamHeaders(extra)); return; }
+  if (active) { try { active.kill('SIGKILL'); } catch { } }
+  let closed = false, current = null, headersSent = false;
+  const stop = () => { closed = true; if (current) try { current.kill('SIGKILL'); } catch { } };
+  sock.on('close', stop);
+  sock.on('error', stop);
+
+  let liveRestarts = 0;
+  for (let attempt = 1; attempt <= 3 && !closed; attempt++) {
+    let args;
+    try {
+      if (attempt === 3 && kind === 'yt') memo.delete('res:' + ref); // last attempt: fresh URLs
+      args = await buildFfmpeg(kind, ref, t);
+    } catch (e) { log('stream error', e.message, e.stderr || ''); break; }
+    if (closed) return;
+    const ff = spawn(FFMPEG, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    current = active = ff;
+    let err = '', gotData = false;
+    ff.stderr.on('data', d => { err = (err + d).slice(-1000); });
+    ff.stdout.once('data', () => {
+      gotData = true;
+      if (!headersSent) { sock.write(streamHeaders(extra)); headersSent = true; }
+    });
+    ff.stdout.pipe(sock, { end: false });
+    const code = await new Promise(r => ff.on('close', r));
+    if (active === ff) active = null;
+    log('ffmpeg end', `attempt ${attempt}`, code, gotData ? 'data sent' : 'no data', err.trim().slice(-300));
+    if (closed) break;                              // the TV closed the connection
+    if (gotData && isLive && liveRestarts < 30) {
+      // live stream interrupted (e.g. stream change during an ad): restart immediately
+      // with a fresh address, keeping on writing to the same connection
+      liveRestarts++; attempt = 0; memo.delete('res:' + ref);
+      log('live: restarting conversion', liveRestarts);
+      continue;
+    }
+    if (gotData) break;                            // finished normally
+    await new Promise(r => setTimeout(r, 1000));    // failed immediately: retry
+  }
+  if (!headersSent && !sock.destroyed) sock.end('HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n');
+  else sock.end();
+}
+
+
+let tv = null; // { base, services: {AVTransport, RenderingControl} , name } (read from conf.desc)
+async function tvInfo() {
+  if (tv) return tv;
+  try { tv = await readDesc(conf.desc); }
+  catch (e) { refindTv(conf); throw e; }        // new address? look for the TV on the network
+  return tv;
+}
+async function soap(service, action, args = {}) {
+  const t = await tvInfo();
+  const s = t.services[service];
+  if (!s) throw new Error(`service ${service} not available`);
+  const body = Object.entries({ InstanceID: 0, ...args }).map(([k, v]) => `<${k}>${xmlEsc(v)}</${k}>`).join('');
+  const env = `<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:${action} xmlns:u="${s.type}">${body}</u:${action}></s:Body></s:Envelope>`;
+  const r = await tvRequest(s.url, {
+    method: 'POST', body: env,
+    headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPAction: `"${s.type}#${action}"` },
+  });
+  lastOk = Date.now();
+  const text = r.text;
+  if (r.status < 200 || r.status >= 300) throw new Error(`${action}: HTTP ${r.status} ${(text.match(/<errorDescription>([^<]*)/) || [])[1] || ''}`);
+  const out = {};
+  for (const m of text.matchAll(/<(\w+)>([^<]*)<\/\1>/g)) out[m[1]] = m[2];
+  return out;
+}
+
+let now = null; // what the TV is playing: { kind, ref, title, thumb, duration, offset, channel }
+
+async function playOnTv(item, t = 0) {
+  const info = await tvInfo();
+  const ip = lanIpFor(info.host);
+  let title = item.title, duration = item.duration || 0, live = false;
+  if (item.kind === 'yt') {
+    const r = await resolveYt(item.ref);
+    title = title || r.title; duration = r.duration || duration;
+  } else if (item.kind === 'tw') {
+    const r = await resolveTw(item.ref);
+    title = title || r.title; duration = r.duration; live = r.live; if (live) t = 0;
+  } else if (item.kind === 'pl') {
+    duration = 0; live = true; t = 0;
+  } else if (item.kind === 'plv') {
+    duration = (await resolvePluto(item.ref, true)).duration || item.duration || 0;
+  } else {
+    const p = await probe(safeLibPath(item.ref)); duration = p.duration;
+  }
+  const refEnc = item.kind === 'yt' ? item.ref : Buffer.from(item.ref, 'utf8').toString('base64url');
+  const url = `http://${ip}:${PORT}/stream/${item.kind}/${refEnc}.mpg?tv=${conf.id}&t=${Math.floor(t)}&n=${Date.now() % 100000}`;
+  const meta = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">` +
+    `<item id="revivetv" parentID="0" restricted="1"><dc:title>${xmlEsc(title)}</dc:title><upnp:class>object.item.videoItem</upnp:class>` +
+    `<res protocolInfo="http-get:*:video/mpeg:${DLNA_FEATURES}"${duration ? ` duration="${hms(duration - t)}.000"` : ''}>${xmlEsc(url)}</res></item></DIDL-Lite>`;
+  lastAction = Date.now();
+  try { await soap('AVTransport', 'Stop'); } catch { /* already stopped */ }
+  await soap('AVTransport', 'SetAVTransportURI', { CurrentURI: url, CurrentURIMetaData: meta });
+  await soap('AVTransport', 'Play', { Speed: 1 });
+  now = { pid: item.pid || conf.profile, kind: item.kind, ref: item.ref, title, thumb: item.thumb || null, channel: item.channel || '', duration, offset: t, live, started: Date.now() };
+  log('play', item.kind, item.ref, 't=' + t);
+  return now;
+}
+
+async function tvStatus() {
+  const [ti, pi, vol] = await Promise.all([
+    soap('AVTransport', 'GetTransportInfo'),
+    soap('AVTransport', 'GetPositionInfo').catch(() => ({})),
+    soap('RenderingControl', 'GetVolume', { Channel: 'Master' }).catch(() => ({})),
+  ]);
+  const rel = parseHms(pi.RelTime);
+  return {
+    tv: (await tvInfo()).name, volume: vol.CurrentVolume != null ? Number(vol.CurrentVolume) : null,
+    // with the "fake" pause the TV keeps receiving the stream, but for the app the video is paused
+    state: session.splicer && session.paused && ti.CurrentTransportState === 'PLAYING' ? 'PAUSED_PLAYBACK' : ti.CurrentTransportState,
+    now: session.splicer ? sessionNow() : now && { ...now, position: now.offset + rel },
+  };
+}
+
+
 // SponsorBlock segment skip: the piece on air ends at the start of the segment; a few seconds
 // earlier the piece restarting from the end of the segment is prepared, and the Splicer attaches it as soon as
 // the first one has finished (same stream, no pause on the TV).
-setInterval(() => {
+every(() => {
   const it = session.item, sp = session.splicer;
   if (!it || !sp || !it.skip || it.skipQueued || session.paused || session.loading) return;
   if (sessionPosition() < it.skip.at - 10) return;
@@ -1420,7 +1748,7 @@ setInterval(() => {
   const id = session.reqId;
   const { skip } = it;
   log(`SponsorBlock: skip ${fmtT(skip.at)} -> ${fmtT(skip.to)} (${skip.cat}) being prepared`);
-  itemArgs(it, skip.to, { next: it.next || null, skipped: skip.cat }).then(b => {
+  withProfile(it.pid, () => itemArgs(it, skip.to, { next: it.next || null, skipped: skip.cat })).then(b => {
     if (id !== session.reqId || sp !== session.splicer || session.item !== it) return;
     const full = { ...it, duration: b.duration, next: b.next || null, skip: b.skip, chapters: b.chapters, segments: b.segments, tracks: b.tracks, skipQueued: false };
     sp.setNext(b.args, { kind: 'item', item: full, t: b.t }, { afterCurrent: true });
@@ -1440,7 +1768,7 @@ let tvWasOff = false;
 // connects the TV to the continuous stream (only needed at the start or if the TV stopped)
 async function pushSessionToTv() {
   const info = await tvInfo();
-  const url = `http://${lanIpFor(info.host)}:${PORT}/stream/session.mpg?n=${Date.now() % 100000}`;
+  const url = `http://${lanIpFor(info.host)}:${PORT}/stream/session.mpg?tv=${conf.id}&n=${Date.now() % 100000}`;
   const meta = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">` +
     `<item id="revivetv-session" parentID="0" restricted="1"><dc:title>ReviveTV</dc:title><upnp:class>object.item.videoItem</upnp:class>` +
     `<res protocolInfo="http-get:*:video/mpeg:${DLNA_FEATURES}">${xmlEsc(url)}</res></item></DIDL-Lite>`;
@@ -1507,11 +1835,15 @@ async function sessionResume() {
 
 function goHome() {
   session.loading = null; session.paused = null; session.reqId++;
-  if (session.splicer) session.splicer.setNext(homeArgs(), { kind: 'home' });
+  if (session.splicer) session.splicer.setNext(homeArgsT(), { kind: 'home' });
 }
 
 // starts a video in the continuous stream: first the "coming up" card, then the video as soon as it is ready
-async function sessionPlay(item, t = 0, withCard = true, opts = {}) {
+function sessionPlay(item, t = 0, withCard = true, opts = {}) {
+  if (!item.pid) item = { ...item, pid: conf.profile };          // e.g. autoplay: the TV's profile
+  return withProfile(item.pid, () => sessionPlayIn(item, t, withCard, opts));
+}
+async function sessionPlayIn(item, t = 0, withCard = true, opts = {}) {
   const id = ++session.reqId;
   session.paused = null;
   if (!session.splicer) {                     // TV not connected yet: connect it, the video will start right after
@@ -1563,7 +1895,7 @@ function attachSession(req) {
   sp.on('ended', tag => {
     if (sp !== session.splicer) return;
     if (tag.kind === 'item' && tag.item.live && !tag.retried) {        // live stream interrupted: retry
-      itemArgs(tag.item, 0).then(b => { if (sp === session.splicer) sp.setNext(b.args, { ...tag, retried: true }); }).catch(() => goHome());
+      withProfile(tag.item.pid, () => itemArgs(tag.item, 0)).then(b => { if (sp === session.splicer) sp.setNext(b.args, { ...tag, retried: true }); }).catch(() => goHome());
       return;
     }
     if (tag.kind === 'item' && tag.item.skip) {                         // end of a piece before a skipped segment
@@ -1587,7 +1919,7 @@ function attachSession(req) {
     if (sp !== session.splicer || !tag) return;
     if (tag.kind === 'item' && !tag.retried) {                         // e.g. expired URL: resolve again
       memo.delete('res:' + tag.item.ref);
-      itemArgs(tag.item, tag.t).then(b => { if (sp === session.splicer) sp.setNext(b.args, { ...tag, retried: true }); }).catch(() => goHome());
+      withProfile(tag.item.pid, () => itemArgs(tag.item, tag.t)).then(b => { if (sp === session.splicer) sp.setNext(b.args, { ...tag, retried: true }); }).catch(() => goHome());
     } else if (tag.kind === 'pause') {                                  // pause screen failed: resume
       sessionResume().catch(() => goHome());
     } else if (tag.kind === 'item' || tag.kind === 'home') goHome();
@@ -1604,39 +1936,11 @@ function attachSession(req) {
   else if (session.loading) { const l = session.loading; sessionPlay(l, l.t0 || 0, true).catch(e => log('start', e.message)); }
   else if (session.item && !session.item.live) { const it = session.item; sessionPlay(it, sessionPosition(), false).catch(() => goHome()); }
   else if (session.item) sessionPlay(session.item, 0, false).catch(() => goHome());
-  else sp.setNext(homeArgs(), { kind: 'home' });
+  else sp.setNext(homeArgsT(), { kind: 'home' });
 }
 
-// ---------------------------------------------------------------- "Continue watching"
-// Every 10 s the position of the on-demand video being played is saved (App/history.json). A finished
-// video (or past 95%) leaves the list.
-const HISTORY = path.join(__dirname, 'history.json');
-let history = [];
-try { history = JSON.parse(fs.readFileSync(HISTORY, 'utf8')); } catch { }
-let historySave = null;
-function saveHistorySoon() {
-  if (historySave) return;
-  historySave = setTimeout(() => { historySave = null; try { fs.writeFileSync(HISTORY, JSON.stringify(history)); } catch (e) { log('history', e.message); } }, 2000);
-}
-const VOD_KINDS = ['yt', 'file', 'tw', 'plv', 'raiv', 'la7v'];
-function recordProgress(it, pos) {
-  if (!it || it.live || !VOD_KINDS.includes(it.kind) || !(it.duration > 60)) return;
-  const key = it.kind + ':' + it.ref;
-  const old = history.find(h => h.key === key);
-  history = history.filter(h => h.key !== key);
-  if (pos / it.duration > 0.95) { saveHistorySoon(); return; }            // finished
-  if (pos < 15 && !old) return;                                          // just started
-  history.unshift({ key, kind: it.kind, ref: it.ref, title: it.title, thumb: it.thumb, channel: it.channel, duration: it.duration,
-    position: Math.floor(pos), updatedAt: Date.now() });
-  history = history.slice(0, 40);
-  saveHistorySoon();
-}
-function finishProgress(it) {
-  if (!it) return;
-  const key = it.kind + ':' + it.ref;
-  if (history.some(h => h.key === key)) { history = history.filter(h => h.key !== key); saveHistorySoon(); }
-}
-setInterval(async () => {
+
+every(async () => {
   try {
     if (session.splicer) {
       if (session.paused) recordProgress(session.paused.item, session.paused.pos);
@@ -1648,108 +1952,8 @@ setInterval(async () => {
   } catch { /* TV not reachable */ }
 }, 10000);
 
-// ---------------------------------------------------------------- general Home (all sources)
-const feed = () => cached('feed', 60e3, async () => {
-  const safe = (p, label) => p.catch(e => { log('general home,', label, e.message); return null; });
-  const [yt, tw, pl, plv, lib, rai] = await Promise.all([
-    safe(getHome(), 'youtube'), safe(twitchLive(), 'twitch'), safe(plutoChannels(), 'pluto'), safe(plutoVodCatalog(), 'pluto vod'),
-    safe((async () => {
-      const out = [];
-      for (const l of LIBRARIES) {
-        for (const x of listLibrary(l)) {
-          if (x.kind === 'file') out.push(x);
-          else for (const y of listLibrary(x.path)) if (y.kind === 'file') { out.push(y); break; }
-          if (out.length >= 12) break;
-        }
-      }
-      return out.map(x => ({ kind: 'file', ref: x.path, title: x.title, thumb: x.thumb, channel: 'Library' }));
-    })(), 'library'), safe(it7.raiLive(), 'rai'),
-  ]);
-  const sections = [];
-  if (yt && yt.items.length) sections.push({ id: 'yt', title: 'Recommended for you', source: 'YouTube', tab: 'youtube', items: yt.items.slice(0, 15).map(v => ({ ...v, ref: v.id })) });
-  if (rai && rai.length) sections.push({ id: 'rai', title: 'Live on Rai', source: 'RaiPlay', tab: 'tv', items: rai.filter(c => !/radio|4k/i.test(c.channel)).slice(0, 12) });
-  if (tw && tw.length) sections.push({ id: 'tw', title: 'Live on Twitch', source: 'Twitch', tab: 'twitch', items: tw.slice(0, 12) });
-  if (pl && pl.channels.length) {
-    const featured = pl.channels.filter(c => c.thumb && c.title !== c.channel).slice(0, 14);
-    sections.push({ id: 'pl', title: 'On now on Pluto TV', source: 'Pluto TV', tab: 'pluto', items: featured });
-  }
-  if (plv && plv.length) {
-    const cat = plv.find(c => /featured|popular|trending|primo piano|popolar|consigliat/i.test(c.name)) || plv[0];
-    sections.push({ id: 'plv', title: `Free movies and series · ${cat.name}`, source: 'Pluto TV', tab: 'pluto', items: cat.items.slice(0, 14) });
-  }
-  if (lib && lib.length) sections.push({ id: 'lib', title: 'From your library', source: 'Library', tab: 'library', items: lib });
-  return sections;
-});
-
-// ---------------------------------------------------------------- weather (Open-Meteo: free, no sign-up)
-const WMO = [[[0], 'Clear', '☀'], [[1], 'Mostly clear', '⛅'], [[2], 'Partly cloudy', '⛅'], [[3], 'Overcast', '☁'], [[45, 48], 'Fog', '☁'],
-  [[51, 53, 55, 56, 57], 'Drizzle', '☂'], [[61, 63, 65, 66, 67], 'Rain', '☂'], [[71, 73, 75, 77, 85, 86], 'Snow', '❄'], [[80, 81, 82], 'Showers', '☔'], [[95, 96, 99], 'Thunderstorm', '⚡']];
-async function geocodeCity(name) {
-  const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=1&language=${PREF_LANG}&format=json&name=${encodeURIComponent(name)}`, { signal: AbortSignal.timeout(8000) });
-  const j = await r.json();
-  const g = j.results && j.results[0];
-  if (!g) throw new Error('city not found');
-  return { name: g.name, region: g.admin1 || '', country: g.country_code || '', lat: g.latitude, lon: g.longitude };
-}
-const weatherNow = () => cached('weather', 20 * 60e3, async () => {
-  const loc = settings.weatherLoc;
-  if (!loc) return null;
-  const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto`, { signal: AbortSignal.timeout(8000) });
-  const j = await r.json();
-  const c = j.current || {}, d = j.daily || {};
-  const w = WMO.find(x => x[0].includes(c.weather_code)) || [[], 'Variable', '⛅'];
-  const icon = c.weather_code === 0 && c.is_day === 0 ? '☾' : w[2];
-  return { city: loc.name, temp: c.temperature_2m, code: c.weather_code, label: w[1], icon, max: (d.temperature_2m_max || [c.temperature_2m])[0], min: (d.temperature_2m_min || [c.temperature_2m])[0] };
-});
-
-// TV home graphics: weather and suggestion cards (YouTube, Rai on air, Pluto, Twitch)
-// sources that can be hidden (app tabs) and which one each content type belongs to
-const SOURCE_TABS = ['youtube', 'twitch', 'pluto', 'tv', 'library'];
-const KIND_TAB = { yt: 'youtube', tw: 'twitch', pl: 'pluto', plv: 'pluto', pls: 'pluto', rai: 'tv', raiv: 'tv', raiprog: 'tv', la7v: 'tv', file: 'library' };
-let homeBuilding = false, homeAgain = false;
-async function buildHomeAssets() {
-  if (homeBuilding) { homeAgain = true; return; }
-  homeBuilding = true;
-  try {
-    const safe = p => p.catch(() => null);
-    const [yt, rai, pl, tw, wx] = await Promise.all([safe(getHome()), safe(it7.raiLive()), safe(plutoChannels()), safe(twitchLive()), safe(weatherNow())]);
-    const ytItems = ((yt && yt.items) || []).filter(v => v.duration > 60).slice(0, 3).map(v => ({ kind: 'yt', ref: v.id, title: v.title, channel: v.channel, thumb: v.thumb, label: 'From your Home' }));
-    const raiNow = ((rai || []).find(c => c.ref === 'rai1') || null);
-    const plNow = pl && pl.channels ? pl.channels.find(c => c.thumb && c.title !== c.channel) : null;
-    const twNow = tw && tw[0] ? tw[0] : null;
-    const picks = [ytItems[0], raiNow && { ...raiNow, label: 'On TV now', live: true }, ytItems[1], plNow && { ...plNow, label: 'On now on Pluto TV', live: true },
-      ytItems[2], twNow && { ...twNow, label: 'Live on Twitch', live: true }].filter(Boolean)
-      .filter(x => !(settings.hidden || []).includes(KIND_TAB[x.kind])).slice(0, 6);       // hidden sources: no cards
-    const key = JSON.stringify([picks.map(p => p.kind + p.ref + p.title), wx && [Math.round(wx.temp), wx.icon, Math.round(wx.max), Math.round(wx.min), wx.city]]);
-    if (homeAssets && homeAssets.key === key) return;
-    const cards = [];
-    for (const p of picks) {
-      const thumb = await cardThumb(p).catch(() => null);
-      const png = await ov.render(ov.homeCardSpec({ ...p, thumb }), OV_DIR, ov.HOMECARD_AREA).catch(() => null);
-      // copy with its own name: ov.render PNGs are reused in rotation
-      if (png) { const f = path.join(OV_DIR, `home-card-${cards.length}-${Date.now() % 1e6}.png`); fs.copyFileSync(png, f); cards.push(f); }
-    }
-    let weather = null;
-    if (wx) {
-      const png = await ov.render(ov.weatherSpec(wx), OV_DIR, ov.WEATHER_AREA).catch(() => null);
-      if (png) { weather = path.join(OV_DIR, `home-weather-${Date.now() % 1e6}.png`); fs.copyFileSync(png, weather); }
-    }
-    const old = homeAssets;
-    homeAssets = { weather, cards, key };
-    log(`TV home: ${cards.length} suggestions${wx ? `, weather ${Math.round(wx.temp)}° ${wx.city}` : ''}`);
-    // the home on air refreshes itself (without fading from black)
-    const sp = session.splicer;
-    if (sp && !session.item && !session.loading && !session.paused) sp.setNext(homeArgs({ refresh: true }), { kind: 'home' });
-    // old files are removed after a while (the previous home's ffmpeg might still be reading them)
-    if (old) setTimeout(() => { for (const f of [old.weather, ...old.cards]) if (f) fs.unlink(f, () => { }); }, 120000);
-  } catch (e) { log('TV home', e.message); }
-  finally { homeBuilding = false; if (homeAgain) { homeAgain = false; setTimeout(buildHomeAssets, 100); } }
-}
-setTimeout(buildHomeAssets, 8000);
-setInterval(buildHomeAssets, 10 * 60e3);
-
 // TV position for the splicer (how far ahead to send) and for the app
-setInterval(async () => {
+every(async () => {
   const sp = session.splicer;
   if (!sp) return;
   try {
@@ -1759,7 +1963,7 @@ setInterval(async () => {
 }, 1000);
 
 async function setSmart(on) {
-  settings.smart = !!on; saveSettings();
+  conf.smart = !!on; saveTvs();
   log('mode', on ? 'SmartTV' : 'TV');
   try {
     if (on) {
@@ -1779,8 +1983,8 @@ async function setSmart(on) {
 // Every 4 seconds, in SmartTV mode: if the TV stopped, reconnect it to the continuous stream.
 // If it stopped while showing the home screen, it was the TV remote: go back to TV mode.
 let watching = false;
-setInterval(async () => {
-  if (!settings.smart || watching || session.splicer || Date.now() - lastAction < 20000) return;
+every(async () => {
+  if (!conf.smart || watching || session.splicer || Date.now() - lastAction < 20000) return;
   watching = true;
   try {
     let st;
@@ -1788,7 +1992,7 @@ setInterval(async () => {
     catch { tvWasOff = true; return; }
     if (st === 'STOPPED' || st === 'NO_MEDIA_PRESENT') {
       if (!tvWasOff && session.lastKind === 'home' && Date.now() - session.closedAt < 120000) {
-        settings.smart = false; saveSettings(); session.lastKind = null;
+        conf.smart = false; saveTvs(); session.lastKind = null;
         log('SmartTV: stopped with the TV remote on the home screen -> TV mode');
       } else {
         if (session.lastKind === 'item') session.item = null;     // after a stop on a video, restart from the home
@@ -1800,62 +2004,172 @@ setInterval(async () => {
   finally { watching = false; }
 }, 4000);
 
-// ---------------------------------------------------------------- shared links
-// recognizes a link (also inside some text, as apps share it) and turns it into content
-async function sharedItem(text) {
-  const m = String(text || '').match(/https?:\/\/[^\s<>"']+/);
-  if (!m) return null;
-  let url; try { url = new URL(m[0]); } catch { return null; }
-  const host = url.hostname.replace(/^(www|m|music)\./, '');
-  const secs = v => { if (!v) return 0; if (/^\d+$/.test(v)) return +v; const r = v.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/); return r ? (+r[1] || 0) * 3600 + (+r[2] || 0) * 60 + (+r[3] || 0) : 0; };
-  // YouTube
-  let id = null;
-  if (host === 'youtu.be') id = url.pathname.slice(1, 12);
-  else if (host === 'youtube.com') id = url.searchParams.get('v') || (url.pathname.match(/^\/(?:shorts|live|embed|v)\/([\w-]{11})/) || [])[1];
-  if (id && /^[\w-]{11}$/.test(id)) {
-    const item = { kind: 'yt', ref: id, title: '', thumb: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`, channel: '', t: secs(url.searchParams.get('t') || url.searchParams.get('start')) };
-    try {
-      const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=' + id)}`, { signal: AbortSignal.timeout(4000) });
-      if (r.ok) { const j = await r.json(); item.title = j.title || ''; item.channel = j.author_name || ''; }
-    } catch { }
-    return item;
+
+// the TV changed address: read its description again
+function reset() { tv = null; }
+// subtitles of a library movie ready after the start: it resumes from the same point with them
+function subReady(ref, subId) {
+  const it = session.item;
+  if (it && it.kind === 'file' && it.ref === ref && !session.paused && !session.loading && it.tracks && it.tracks.pendingSub === subId) {
+    log('subtitles ready: adding them to the movie on air');
+    sessionPlay(it, sessionPosition(), false, { resume: true, next: it.next || null }).catch(() => { });
   }
-  // Twitch: live channel or past video
-  if (host === 'twitch.tv') {
-    const v = url.pathname.match(/^\/(?:[A-Za-z0-9_]+\/)?(?:videos|v)\/(\d{1,15})/);
-    if (v) return { kind: 'tw', ref: 'vod:' + v[1], title: '', thumb: null, channel: '', t: secs(url.searchParams.get('t')) };
-    const c = url.pathname.match(/^\/([A-Za-z0-9_]{2,30})\/?$/);
-    const reserved = ['directory', 'videos', 'settings', 'downloads', 'jobs', 'turbo', 'search', 'login', 'signup', 'p', 'subscriptions', 'inventory', 'wallet', 'drops'];
-    if (c && !reserved.includes(c[1].toLowerCase())) {
-      const login = c[1].toLowerCase();
-      return { kind: 'tw', ref: 'live:' + login, title: login, thumb: `https://static-cdn.jtvnw.net/previews-ttv/live_user_${login}-640x360.jpg`, channel: login, t: 0 };
-    }
-    return null;
-  }
-  // RaiPlay (live channel or video) and La7 (episode)
-  if (host === 'raiplay.it') {
-    const d = url.pathname.match(/^\/dirette\/([a-z0-9]{2,20})\/?$/);
-    if (d) return { kind: 'rai', ref: d[1], title: '', thumb: null, channel: 'RaiPlay', t: 0 };
-    const pth = url.pathname.replace(/\.json$/, '.html');
-    if (it7.validRef('raiv', pth)) {
-      const v = await it7.raiVideo(pth.replace(/\.html$/, '.json')).catch(() => null);
-      return { kind: 'raiv', ref: pth, title: v ? v.title : '', thumb: v ? v.thumb : null, channel: v ? v.channel : 'RaiPlay', t: 0 };
-    }
-    return null;
-  }
-  if (host === 'la7.it' || host === 'la7play.it') {
-    const pth = url.pathname.replace(/\/$/, '');
-    return it7.validRef('la7v', pth) ? { kind: 'la7v', ref: pth, title: '', thumb: null, channel: 'La7', t: 0 } : null;
-  }
-  // Pluto TV: channel or movie (the address contains the id)
-  if (host === 'pluto.tv') {
-    const pid = (url.pathname.match(/[a-f0-9]{24}/) || [])[0];
-    if (!pid) return null;
-    if (/\/live-tv\//.test(url.pathname)) return { kind: 'pl', ref: pid, title: '', thumb: `https://images.pluto.tv/channels/${pid}/featuredImage.jpg?w=640`, channel: 'Pluto TV', t: 0 };
-    if (/\/movies\//.test(url.pathname)) return { kind: 'plv', ref: pid, title: '', thumb: `https://images.pluto.tv/episodes/${pid}/featuredImage.jpg?w=640`, channel: 'Pluto TV', t: 0 };
-  }
-  return null;
 }
+// the home on air is refreshed (new cards of the profile) without fading from black
+function refreshHome(pid) {
+  const sp = session.splicer;
+  if (pid && profileById(conf.profile).id !== pid) return;
+  if (sp && !session.item && !session.loading && !session.paused) sp.setNext(homeArgsT({ refresh: true }), { kind: 'home' });
+}
+// a phone connects to the TV (or changes profile): the home shows that profile right away
+function useProfile(pid) {
+  pid = profileById(pid).id;
+  if (conf.profile === pid) return false;
+  conf.profile = pid; saveTvs();
+  log('TV profile:', profileById(pid).name);
+  if (homeAssetsBy.has(pid)) refreshHome(); else buildHomeAssets(pid);
+  return true;
+}
+// playback asked by the app (or by "Share"): the TV remembers the profile
+async function play(item, t = 0, n) {
+  if (conf.profile !== item.pid) { conf.profile = item.pid; saveTvs(); buildHomeAssets(item.pid); }
+  session.cancelNext = false;
+  if (conf.smart) return sessionPlay(item, t, true, n !== undefined ? { next: n } : {});   // continuous stream
+  return playOnTv(item, t);
+}
+async function control(b) {
+      switch (b.action) {
+        case 'pause':
+          if (session.splicer && session.item && !session.loading) { await sessionPause(); break; }  // pause with a screen
+          await soap('AVTransport', 'Pause'); break;
+        case 'resume':
+          if (session.splicer && session.paused) { await sessionResume(); break; }
+          await soap('AVTransport', 'Play', { Speed: 1 }); break;
+        case 'stop':
+          if (conf.smart) { if (session.splicer) goHome(); else await pushSessionToTv(); break; } // SmartTV: back to home
+          lastAction = Date.now(); await soap('AVTransport', 'Stop'); now = null; if (active) active.kill('SIGKILL'); break;
+        case 'seek': {
+          if (session.splicer) {                       // continuous stream: only the source changes
+            const it = session.item;
+            if (!it) return [409, { error: 'nothing playing' }];
+            if (it.live) return [409, { error: 'cannot seek in a live stream' }];
+            let t = b.to != null ? Number(b.to) : sessionPosition() + Number(b.delta || 0);
+            t = Math.max(0, it.duration ? Math.min(t, it.duration - 5) : t);
+            await sessionPlay(it, t, false, { next: it.next || null });
+            break;
+          }
+          if (!now) return [409, { error: 'nothing playing' }];
+          if (now.live) return [409, { error: 'cannot seek in a live stream' }];
+          const st = await tvStatus();
+          let t = b.to != null ? Number(b.to) : (st.now ? st.now.position : 0) + Number(b.delta || 0);
+          t = Math.max(0, now.duration ? Math.min(t, now.duration - 5) : t);
+          await playOnTv({ ...now }, t);
+          break;
+        }
+        case 'volume': await soap('RenderingControl', 'SetVolume', { Channel: 'Master', DesiredVolume: Math.max(0, Math.min(100, Math.round(Number(b.value) || 0))) }); break;
+        case 'tracks': {                               // audio or subtitle change: restarts from the same point
+          const it = session.item;
+          if (!session.splicer || !it || !it.tracks) return [409, { error: 'nothing playing' }];
+          const nx = { ...it };
+          if (typeof b.audio === 'string' && it.tracks.audio.some(x => x.id === b.audio)) nx.audio = b.audio;
+          if (typeof b.sub === 'string' && (b.sub === 'off' || it.tracks.subs.some(x => x.id === b.sub))) {
+            nx.sub = b.sub;
+            if (it.kind === 'yt') {                      // YouTube: the chosen language also applies to the next videos
+              const r = memo.get('res:' + it.ref); const s = r && r.v && (r.v.subs || []).find(x => x.id === b.sub);
+              const pr = P(it.pid); pr.settings.subLang = b.sub === 'off' ? null : s ? s.lang : pr.settings.subLang; pr.saveSettings();
+            }
+          }
+          await sessionPlay(nx, it.live ? 0 : sessionPosition(), false, { resume: true, next: it.next || null });
+          break;
+        }
+        case 'chapter': {                              // next (dir 1) or previous (dir -1) chapter
+          const it = session.item;
+          if (!session.splicer || !it || !it.chapters || !it.chapters.length) return [409, { error: 'no chapters' }];
+          const pos = sessionPosition(), ch = it.chapters;
+          let to;
+          if (Number(b.dir) < 0) {
+            const cur = chapterAt(ch, pos);
+            const i = cur ? ch.indexOf(cur) : 0;
+            to = cur && pos - cur.start > 4 ? cur.start : (ch[Math.max(0, i - 1)] || ch[0]).start;
+          } else {
+            const n = ch.find(c => c.start > pos + 1);
+            if (!n) return [409, { error: 'this is the last chapter' }];
+            to = n.start;
+          }
+          await sessionPlay(it, to, false, { next: it.next || null });
+          break;
+        }
+        case 'cancelNext': {                           // cancels "up next": no autoplay
+          session.cancelNext = true;
+          const it = session.item;
+          // the "Up next" card is already drawn into the video: resume from the same point without it
+          if (session.splicer && it && it.next) await sessionPlay({ ...it, next: null }, sessionPosition(), false, { resume: true, noNext: true });
+          break;
+        }
+        case 'playNext': {                             // "watch it now"
+          const it = session.item;
+          if (session.splicer && it && it.next) await sessionPlay(it.next, 0, true, {});
+          break;
+        }
+        default: return [400, { error: 'action' }];
+      }
+      return [200, { ok: true }];
+}
+const online = () => Date.now() - lastOk < 15000;
+function destroy() { for (const h of timers) clearInterval(h); if (session.splicer) session.splicer.close('TV removed'); if (active) try { active.kill('SIGKILL'); } catch { } }
+return { conf, log, handleStream, attachSession, tvStatus, setSmart, play, control, refreshHome, useProfile, reset, subReady, destroy, online, soap };
+}
+
+// list for the app: who answers right now (a quick request to every TV)
+async function tvList() {
+  const list = await Promise.all(tvConfs.map(async c => {
+    const T = tvs.get(c.id);
+    let online = T.online();
+    if (!online) online = await Promise.race([T.soap('AVTransport', 'GetTransportInfo').then(() => true, () => false), new Promise(r => setTimeout(() => r(false), 2500))]);
+    return { id: c.id, name: c.label || c.name, device: c.name, model: c.model, host: c.host, smart: c.smart, profile: c.profile ? profileById(c.profile).name : null, online };
+  }));
+  return { tvs: list };
+}
+
+// deleted profile: its folder (accounts, history) goes to the Windows Recycle Bin
+async function deleteProfile(pr) {
+  const st = profState.get(pr.id);
+  if (st) { st.acc.close(); profState.delete(pr.id); }
+  profiles = profiles.filter(x => x !== pr); saveProfiles();
+  for (const c of tvConfs) if (c.profile === pr.id) { c.profile = null; const T = tvs.get(c.id); if (T) T.refreshHome(); }
+  saveTvs(); homeAssetsBy.delete(pr.id);
+  const dir = path.join(PROFILES_DIR, pr.id);
+  try {
+    await run('powershell.exe', ['-NoProfile', '-Command', `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('${dir.replace(/'/g, "''")}', 'OnlyErrorDialogs', 'SendToRecycleBin')`], 60000);
+    log('profile deleted:', pr.name, pr.id, '(folder in the Recycle Bin)');
+  } catch (e) {
+    try { fs.renameSync(dir, path.join(PROFILES_DIR, `_deleted-${pr.id}-${Date.now()}`)); } catch { }
+    log('profile deleted:', pr.name, pr.id, '(folder renamed:', e.message + ')');
+  }
+}
+
+// first start with several TVs: the TV used until now (config.json "tv", or the one found last
+// time) and its SmartTV mode go into App/tvs.json; then the network search adds the others
+if (!tvConfs.length && TV_DESC) {
+  try {
+    const host = new URL(TV_DESC).hostname;
+    tvConfs = [{ id: host.replace(/\./g, '-'), desc: TV_DESC, udn: '', name: 'TV', model: '', host, smart: !!settings.smart, profile: null }];
+    log('TV: list created with the TV used until now', host);
+  } catch (e) { log('TV: invalid address in config.json', TV_DESC); }
+}
+// a TV address set in config.json is always in the list
+if (TV_DESC && !tvConfs.some(c => c.desc === TV_DESC)) {
+  try { const host = new URL(TV_DESC).hostname; tvConfs.push({ id: host.replace(/\./g, '-'), desc: TV_DESC, udn: '', name: 'TV', model: '', host, smart: false, profile: null }); } catch { }
+}
+if ('smart' in settings) { delete settings.smart; saveSettings(); }
+saveTvs();
+for (const c of tvConfs) tvs.set(c.id, createTv(c));
+// real name, model and identifier (if the TV is on); then a search for other TVs on the network
+setTimeout(async () => {
+  for (const c of tvConfs) { try { const d = await readDesc(c.desc); c.name = d.name; c.model = d.model; c.udn = d.udn || c.udn; } catch { } }
+  saveTvs();
+  searchTvs().catch(e => log('TV search', e.message));
+}, 3000);
 
 // ---------------------------------------------------------------- HTTP
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg' };
@@ -1864,13 +2178,19 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
   res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
-function readBody(req) {
-  return new Promise((resolve) => { let b = ''; req.on('data', d => { b += d; if (b.length > 1e5) req.destroy(); }); req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } }); });
+function readBody(req, max = 1e5) {
+  return new Promise((resolve) => { let b = ''; req.on('data', d => { b += d; if (b.length > max) req.destroy(); }); req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } }); });
 }
 
-async function handler(req, res) {
+// every request runs in the profile picked by the phone (X-Profile) and is about the TV it picked (X-TV)
+function handler(req, res) {
+  const pid = req.headers['x-profile'] || new URL(req.url, 'http://x').searchParams.get('profile');
+  return withProfile(pid, () => handlerIn(req, res));
+}
+async function handlerIn(req, res) {
   const u = new URL(req.url, 'http://x');
   const p = u.pathname;
+  const T = tvFor(req, u);
   try {
     // the local certificate authority to install on the phone (public part only)
     if (p === '/ca.crt') {
@@ -1883,12 +2203,13 @@ async function handler(req, res) {
       res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
       return fs.createReadStream(path.join(PUBLIC, 'install.html')).pipe(res);
     }
-    if (p === '/api/info') return send(res, 200, { ip: myIp(), http: PORT, https: httpsOn ? HTTPS_PORT : null });
+    if (p === '/api/info') return send(res, 200, { ip: T ? lanIpFor(T.conf.host) : myIp(), http: PORT, https: httpsOn ? HTTPS_PORT : null });
     // stream for the TV
     if (p === '/stream/session.mpg') {                // SmartTV continuous stream
-      log('TV', req.method, req.url, JSON.stringify(req.headers));
+      if (!T) return send(res, 404, { error: 'TV' });
+      T.log('TV', req.method, req.url, JSON.stringify(req.headers));
       if (req.method === 'HEAD') { req.socket.end(streamHeaders()); return; }
-      return attachSession(req);
+      return T.attachSession(req);
     }
     let m = p.match(/^\/stream\/(yt|file|tw|pl|plv)\/([^/]+)\.mpg$/);
     if (m) {
@@ -1896,41 +2217,42 @@ async function handler(req, res) {
       if (m[1] === 'yt' && !/^[\w-]{11}$/.test(ref)) return send(res, 400, { error: 'id' });
       if (m[1] === 'tw' && !TW_REF.test(ref)) return send(res, 400, { error: 'id' });
       if ((m[1] === 'pl' || m[1] === 'plv') && !PL_ID.test(ref)) return send(res, 400, { error: 'id' });
-      return handleStream(req, res, m[1], ref, Math.max(0, parseInt(u.searchParams.get('t') || '0', 10) || 0));
+      if (!T) return send(res, 404, { error: 'TV' });
+      return T.handleStream(req, res, m[1], ref, Math.max(0, parseInt(u.searchParams.get('t') || '0', 10) || 0));
     }
 
     // app API
-    if (p === '/api/home') { const h = await getHome(); if (settings.smart) prefetch(h.items, 4); return send(res, 200, h); }
+    if (p === '/api/home') { const h = await getHome(); if (T && T.conf.smart) prefetch(h.items, 4); return send(res, 200, h); }
     if (p === '/api/channels') return send(res, 200, await getChannels());
-    if (p === '/api/channel') { const c = await getChannel(u.searchParams.get('url') || ''); if (settings.smart) prefetch(c.items, 3); return send(res, 200, c); }
+    if (p === '/api/channel') { const c = await getChannel(u.searchParams.get('url') || ''); if (T && T.conf.smart) prefetch(c.items, 3); return send(res, 200, c); }
     if (p === '/api/search') {
       const q = (u.searchParams.get('q') || '').trim().slice(0, 120);
       const found = q ? await search(q) : [];
-      if (settings.smart) prefetch(found, 3);
+      if (T && T.conf.smart) prefetch(found, 3);
       return send(res, 200, found);
     }
     if (p === '/api/library') return send(res, 200, listLibrary(u.searchParams.get('path') || ''));
     if (p === '/api/twitch/live') return send(res, 200, await twitchLive());
     if (p === '/api/twitch/follows') return send(res, 200, await twitchFollows());
     // accounts (connected through the dedicated Edge profile, see accounts.js)
-    if (p === '/api/account') return send(res, 200, accounts.status());
+    if (p === '/api/account') return send(res, 200, P().acc.status());
     if (req.method === 'POST' && p === '/api/account/login') {
       const b = await readBody(req);
-      return send(res, 200, accounts.openLogin(b.service === 'twitch' ? 'twitch' : 'youtube'));
+      return send(res, 200, P().acc.openLogin(b.service === 'twitch' ? 'twitch' : 'youtube'));
     }
-    if (req.method === 'POST' && p === '/api/account/refresh') return send(res, 200, await accounts.refresh());
+    if (req.method === 'POST' && p === '/api/account/refresh') return send(res, 200, await P().acc.refresh());
     if (req.method === 'POST' && p === '/api/account/logout') {
       const b = await readBody(req);
-      return send(res, 200, await accounts.logout(b.service === 'twitch' ? 'twitch' : 'youtube'));
+      return send(res, 200, await P().acc.logout(b.service === 'twitch' ? 'twitch' : 'youtube'));
     }
     // weather on the TV home screen: city chosen in the app settings
     if (p === '/api/weather') {
       if (req.method === 'POST') {
         const b = await readBody(req);
         const city = String(b.city || '').trim().slice(0, 80);
-        if (!city) { delete settings.weatherLoc; saveSettings(); memo.delete('weather'); buildHomeAssets(); return send(res, 200, { loc: null, now: null }); }
+        if (!city) { delete settings.weatherLoc; saveSettings(); memo.delete('weather'); rebuildHomes(); return send(res, 200, { loc: null, now: null }); }
         settings.weatherLoc = await geocodeCity(city); saveSettings();
-        memo.delete('weather'); buildHomeAssets();
+        memo.delete('weather'); rebuildHomes();
       }
       return send(res, 200, { loc: settings.weatherLoc || null, now: await weatherNow().catch(() => null) });
     }
@@ -1966,21 +2288,21 @@ async function handler(req, res) {
     if (p === '/api/sources') {
       if (req.method === 'POST') {
         const b = await readBody(req);
-        settings.hidden = (Array.isArray(b.hidden) ? b.hidden : []).filter(x => SOURCE_TABS.includes(x));
-        saveSettings(); buildHomeAssets();
+        P().settings.hidden = (Array.isArray(b.hidden) ? b.hidden : []).filter(x => SOURCE_TABS.includes(x));
+        P().saveSettings(); buildHomeAssets(P().id);
       }
-      return send(res, 200, { hidden: settings.hidden || [] });
+      return send(res, 200, { hidden: P().settings.hidden || [] });
     }
     if (p === '/api/feed') {
-      const hid = settings.hidden || [];
+      const hid = P().settings.hidden || [];
       const sections = (await feed()).filter(s => !hid.includes(s.tab));
-      const cont = history.filter(h => !hid.includes(KIND_TAB[h.kind])).slice(0, 20).map(h => ({ ...h, progress: h.duration ? h.position / h.duration : 0 }));
-      if (settings.smart) prefetch((sections.find(s => s.id === 'yt') || { items: [] }).items, 3);
+      const cont = P().history.filter(h => !hid.includes(KIND_TAB[h.kind])).slice(0, 20).map(h => ({ ...h, progress: h.duration ? h.position / h.duration : 0 }));
+      if (T && T.conf.smart) prefetch((sections.find(s => s.id === 'yt') || { items: [] }).items, 3);
       return send(res, 200, { continue: cont, sections });
     }
     if (req.method === 'POST' && p === '/api/history/remove') {
       const b = await readBody(req);
-      history = history.filter(h => h.key !== b.key); saveHistorySoon();
+      P().history = P().history.filter(h => h.key !== b.key); P().saveHistory();
       return send(res, 200, { ok: true });
     }
     if (p === '/api/twitch/search') {
@@ -1992,13 +2314,80 @@ async function handler(req, res) {
       if (!/^[A-Za-z0-9_]{2,30}$/.test(login)) return send(res, 400, { error: 'channel' });
       return send(res, 200, await twitchChannel(login));
     }
+    // TVs on the network: list (with who answers), search, rename, removal
+    if (p === '/api/tvs') return send(res, 200, await tvList());
+    if (req.method === 'POST' && p === '/api/tvs/search') { await searchTvs(); return send(res, 200, await tvList()); }
+    if (req.method === 'POST' && p === '/api/tvs/forget') {
+      const b = await readBody(req);
+      const c = tvConfs.find(x => x.id === b.id);
+      if (!c) return send(res, 404, { error: 'TV' });
+      if (tvConfs.length === 1) return send(res, 409, { error: 'it is the only TV' });
+      tvs.get(c.id).destroy(); tvs.delete(c.id); tvConfs = tvConfs.filter(x => x !== c); saveTvs();
+      log('TV removed from the list:', c.name, c.host);
+      return send(res, 200, await tvList());
+    }
+    if (req.method === 'POST' && p === '/api/tvs/rename') {
+      const b = await readBody(req);
+      const c = tvConfs.find(x => x.id === b.id);
+      if (!c) return send(res, 404, { error: 'TV' });
+      c.label = String(b.name || '').trim().slice(0, 30) || undefined; saveTvs();
+      return send(res, 200, await tvList());
+    }
+    // profiles
+    if (p === '/api/profiles') return send(res, 200, { profiles, colors: PROFILE_COLORS, current: P().id });
+    if (p === '/api/profiles/photo' && req.method === 'GET') {
+      const f = profilePhoto(profileById(u.searchParams.get('id')));
+      if (!f) return send(res, 404, { error: 'photo' });
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'max-age=31536000, immutable' });
+      return fs.createReadStream(f).pipe(res);
+    }
+    if (req.method === 'POST' && p.startsWith('/api/profiles/')) {
+      const b = await readBody(req, p === '/api/profiles/photo' ? 1e6 : 1e5);
+      const name = String(b.name || '').trim().slice(0, 24);
+      const color = PROFILE_COLORS.includes(b.color) ? b.color : null;
+      if (p === '/api/profiles/create') {
+        if (!name) return send(res, 400, { error: 'name' });
+        const id = 'p' + crypto.randomBytes(4).toString('hex');
+        profiles.push({ id, name, color: color || PROFILE_COLORS[profiles.length % PROFILE_COLORS.length] }); saveProfiles();
+        loadProfile(id); log('profile created:', name, id);
+        return send(res, 200, { profiles, colors: PROFILE_COLORS, current: id });
+      }
+      const pr = profiles.find(x => x.id === b.id);
+      if (!pr) return send(res, 404, { error: 'profile' });
+      if (p === '/api/profiles/photo') {     // photo already cropped and resized by the phone (square JPEG)
+        const f = path.join(PROFILES_DIR, pr.id, 'photo.jpg');
+        if (b.data) {
+          const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(b.data));
+          const buf = m && Buffer.from(m[1], 'base64');
+          if (!buf || buf.length < 500 || buf[0] !== 0xFF || buf[1] !== 0xD8) return send(res, 400, { error: 'invalid image' });
+          fs.writeFileSync(f, buf); pr.photo = Date.now();
+        } else { try { fs.unlinkSync(f); } catch { } delete pr.photo; }
+        saveProfiles(); if (homeAssetsBy.has(pr.id)) buildHomeAssets(pr.id);
+        return send(res, 200, { profiles, colors: PROFILE_COLORS, current: pr.id });
+      }
+      if (p === '/api/profiles/update') {
+        if (name) pr.name = name;
+        if (color) pr.color = color;
+        saveProfiles(); if (homeAssetsBy.has(pr.id)) buildHomeAssets(pr.id);
+        return send(res, 200, { profiles, colors: PROFILE_COLORS, current: pr.id });
+      }
+      if (p === '/api/profiles/delete') {
+        if (profiles.length === 1) return send(res, 409, { error: 'it is the only profile' });
+        await deleteProfile(pr);
+        return send(res, 200, { profiles, colors: PROFILE_COLORS, current: profiles[0].id });
+      }
+      return send(res, 400, { error: 'action' });
+    }
+    // everything below needs a TV (the app pages and images do not)
+    if (!T && p.startsWith('/api/')) return send(res, 503, { error: 'no TV: search for TVs on the network in the settings' });
+    if (req.method === 'POST' && p === '/api/tvs/connect') { T.useProfile(P().id); return send(res, 200, { ok: true }); }
     if (p === '/api/status') {
-      try { return send(res, 200, { ...(await tvStatus()), smart: settings.smart }); }
-      catch (e) { return send(res, 503, { error: e.message, smart: settings.smart }); }
+      try { return send(res, 200, { ...(await T.tvStatus()), smart: T.conf.smart, tvId: T.conf.id }); }
+      catch (e) { return send(res, 503, { error: e.message, smart: T.conf.smart, tvId: T.conf.id }); }
     }
     if (p === '/api/mode') {
-      if (req.method === 'POST') { const b = await readBody(req); await setSmart(!!b.smart); }
-      return send(res, 200, { smart: settings.smart });
+      if (req.method === 'POST') { const b = await readBody(req); await T.setSmart(!!b.smart); }
+      return send(res, 200, { smart: T.conf.smart });
     }
     if (req.method === 'POST' && p === '/api/play') {
       const b = await readBody(req);
@@ -2007,17 +2396,15 @@ async function handler(req, res) {
       if (b.kind === 'tw' && !TW_REF.test(b.ref || '')) return send(res, 400, { error: 'invalid id' });
       if ((b.kind === 'pl' || b.kind === 'plv') && !PL_ID.test(b.ref || '')) return send(res, 400, { error: 'invalid id' });
       if (WEB_KINDS.includes(b.kind) && !it7.validRef(b.kind, b.ref)) return send(res, 400, { error: 'invalid address' });
-      if (WEB_KINDS.includes(b.kind) && !settings.smart) return send(res, 409, { error: 'RaiPlay and La7 only work in SmartTV mode' });
+      if (WEB_KINDS.includes(b.kind) && !T.conf.smart) return send(res, 409, { error: 'RaiPlay and La7 only work in SmartTV mode' });
       if (!['yt', 'file', 'tw', 'pl', 'plv', ...WEB_KINDS].includes(b.kind)) return send(res, 400, { error: 'type' });
-      const item = { kind: b.kind, ref: b.ref, title: b.title || '', thumb: b.thumb || null, channel: b.channel || '', duration: b.duration || 0, viewers: b.viewers || 0 };
+      const item = { pid: P().id, kind: b.kind, ref: b.ref, title: b.title || '', thumb: b.thumb || null, channel: b.channel || '', duration: b.duration || 0, viewers: b.viewers || 0 };
       // "up next" given by the app (the following item in the list it was picked from)
       const n = b.next && ['yt', 'file', 'tw', 'plv', 'raiv', 'la7v'].includes(b.next.kind) && typeof b.next.ref === 'string' && !(b.next.kind === 'tw' && !TW_REF.test(b.next.ref)) && !(b.next.kind === 'plv' && !PL_ID.test(b.next.ref))
         && !(WEB_KINDS.includes(b.next.kind) && !it7.validRef(b.next.kind, b.next.ref))
         ? { kind: b.next.kind, ref: b.next.ref, title: b.next.title || '', thumb: b.next.thumb || null, channel: b.next.channel || '', duration: b.next.duration || 0 } : undefined;
       if (n && n.kind === 'file') safeLibPath(n.ref);
-      session.cancelNext = false;
-      if (settings.smart) return send(res, 200, await sessionPlay(item, b.t || 0, true, n !== undefined ? { next: n } : {}));   // continuous stream
-      return send(res, 200, await playOnTv(item, b.t || 0));
+      return send(res, 200, await T.play(item, b.t || 0, n));
     }
     // "Share" from the phone: a YouTube, Twitch or Pluto link starts right away on the TV
     if (p === '/share') {                          // target of the Android Share menu: handled by the app
@@ -2029,90 +2416,14 @@ async function handler(req, res) {
       const item = await sharedItem([b.url, b.text, b.title].filter(x => typeof x === 'string').join(' '));
       if (!item) return send(res, 400, { error: 'Link not recognised: works with YouTube, Twitch, Pluto TV, RaiPlay and La7' });
       log('Share:', item.kind, item.ref);
-      session.cancelNext = false;
       const t = item.t || 0; delete item.t;
-      if (settings.smart) await sessionPlay(item, t, true, {});
-      else await playOnTv(item, t);
+      item.pid = P().id;
+      await T.play(item, t);
       return send(res, 200, { ok: true, title: item.title || item.ref, kind: item.kind });
     }
     if (req.method === 'POST' && p === '/api/control') {
-      const b = await readBody(req);
-      switch (b.action) {
-        case 'pause':
-          if (session.splicer && session.item && !session.loading) { await sessionPause(); break; }  // pause with a screen
-          await soap('AVTransport', 'Pause'); break;
-        case 'resume':
-          if (session.splicer && session.paused) { await sessionResume(); break; }
-          await soap('AVTransport', 'Play', { Speed: 1 }); break;
-        case 'stop':
-          if (settings.smart) { if (session.splicer) goHome(); else await pushSessionToTv(); break; } // SmartTV: back to home
-          lastAction = Date.now(); await soap('AVTransport', 'Stop'); now = null; if (active) active.kill('SIGKILL'); break;
-        case 'seek': {
-          if (session.splicer) {                       // continuous stream: only the source changes
-            const it = session.item;
-            if (!it) return send(res, 409, { error: 'nothing playing' });
-            if (it.live) return send(res, 409, { error: 'cannot seek in a live stream' });
-            let t = b.to != null ? Number(b.to) : sessionPosition() + Number(b.delta || 0);
-            t = Math.max(0, it.duration ? Math.min(t, it.duration - 5) : t);
-            await sessionPlay(it, t, false, { next: it.next || null });
-            break;
-          }
-          if (!now) return send(res, 409, { error: 'nothing playing' });
-          if (now.live) return send(res, 409, { error: 'cannot seek in a live stream' });
-          const st = await tvStatus();
-          let t = b.to != null ? Number(b.to) : (st.now ? st.now.position : 0) + Number(b.delta || 0);
-          t = Math.max(0, now.duration ? Math.min(t, now.duration - 5) : t);
-          await playOnTv({ ...now }, t);
-          break;
-        }
-        case 'volume': await soap('RenderingControl', 'SetVolume', { Channel: 'Master', DesiredVolume: Math.max(0, Math.min(100, Math.round(Number(b.value) || 0))) }); break;
-        case 'tracks': {                               // audio or subtitle change: restarts from the same point
-          const it = session.item;
-          if (!session.splicer || !it || !it.tracks) return send(res, 409, { error: 'nothing playing' });
-          const nx = { ...it };
-          if (typeof b.audio === 'string' && it.tracks.audio.some(x => x.id === b.audio)) nx.audio = b.audio;
-          if (typeof b.sub === 'string' && (b.sub === 'off' || it.tracks.subs.some(x => x.id === b.sub))) {
-            nx.sub = b.sub;
-            if (it.kind === 'yt') {                      // YouTube: the chosen language also applies to the next videos
-              const r = memo.get('res:' + it.ref); const s = r && r.v && (r.v.subs || []).find(x => x.id === b.sub);
-              settings.subLang = b.sub === 'off' ? null : s ? s.lang : settings.subLang; saveSettings();
-            }
-          }
-          await sessionPlay(nx, it.live ? 0 : sessionPosition(), false, { resume: true, next: it.next || null });
-          break;
-        }
-        case 'chapter': {                              // next (dir 1) or previous (dir -1) chapter
-          const it = session.item;
-          if (!session.splicer || !it || !it.chapters || !it.chapters.length) return send(res, 409, { error: 'no chapters' });
-          const pos = sessionPosition(), ch = it.chapters;
-          let to;
-          if (Number(b.dir) < 0) {
-            const cur = chapterAt(ch, pos);
-            const i = cur ? ch.indexOf(cur) : 0;
-            to = cur && pos - cur.start > 4 ? cur.start : (ch[Math.max(0, i - 1)] || ch[0]).start;
-          } else {
-            const n = ch.find(c => c.start > pos + 1);
-            if (!n) return send(res, 409, { error: 'this is the last chapter' });
-            to = n.start;
-          }
-          await sessionPlay(it, to, false, { next: it.next || null });
-          break;
-        }
-        case 'cancelNext': {                           // cancels "up next": no autoplay
-          session.cancelNext = true;
-          const it = session.item;
-          // the "Up next" card is already drawn into the video: resume from the same point without it
-          if (session.splicer && it && it.next) await sessionPlay({ ...it, next: null }, sessionPosition(), false, { resume: true, noNext: true });
-          break;
-        }
-        case 'playNext': {                             // "watch it now"
-          const it = session.item;
-          if (session.splicer && it && it.next) await sessionPlay(it.next, 0, true, {});
-          break;
-        }
-        default: return send(res, 400, { error: 'action' });
-      }
-      return send(res, 200, { ok: true });
+      const [code, body] = await T.control(await readBody(req));
+      return send(res, code, body);
     }
 
     // library images
@@ -2141,7 +2452,7 @@ async function handler(req, res) {
 }
 
 // when the accounts' cookies change, Home, subscriptions and followed channels are read again
-accounts.init({ log, onChange: () => { for (const k of ['home', 'subs', 'feed', 'tw:follows']) memo.delete(k); } });
+accounts.init({ log, onChange: pid => { for (const k of ['home', 'subs', 'feed', 'tw:follows']) memo.delete(pid + ':' + k); buildHomeAssets(pid); } });
 
 let httpsOn = false;
 function start() {
@@ -2149,7 +2460,6 @@ function start() {
   http.createServer(handler).listen(PORT, '0.0.0.0', () => {
     log(`listening on port ${PORT} (app: http://${myIp()}:${PORT}/)`);
     getHome().then(() => { suggTick = 0; updateIdleTexts(); }).catch(e => log('home error', e.message));
-    tvInfo().then(t => log(`TV: ${t.name} (${t.host})`)).catch(e => log('TV:', e.message));
   });
   try {
     const key = fs.readFileSync(path.join(CERTS, 'server.key'));
@@ -2163,8 +2473,11 @@ function start() {
   }
 }
 
-// node App/server.js --find-tv : looks for the TV on the network, remembers it and prints the result (used by Install.ps1)
+// node App/server.js --find-tv : looks for TVs on the network, adds them to App/tvs.json and prints the result (used by Install.ps1)
 if (process.argv.includes('--find-tv')) {
-  discoverTv().then(d => readDesc(d)).then(t => { console.log(`FOUND ${t.name} | ${t.model} | ${t.host}`); process.exit(0); })
-    .catch(e => { console.log('NONE ' + e.message); process.exit(1); });
+  searchTvs().then(names => {
+    const list = tvConfs.filter(c => names.includes(c.name));
+    if (!list.length) { console.log('NONE no DLNA TV found'); process.exit(1); }
+    console.log('FOUND ' + list.map(c => `${c.name}${c.model ? ' | ' + c.model : ''} | ${c.host}`).join(', ')); process.exit(0);
+  }).catch(e => { console.log('NONE ' + e.message); process.exit(1); });
 } else start();

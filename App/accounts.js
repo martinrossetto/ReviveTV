@@ -1,6 +1,7 @@
 // YouTube and Twitch accounts without exporting cookies by hand.
 //
-// A dedicated Microsoft Edge profile is used (App/browser-profile, outside git):
+// Every app profile has its own Microsoft Edge profile (App/profiles/<id>/browser-profile,
+// outside git) and its own cookie files:
 //  - "Connect": an Edge window with that profile opens on the PC; the user signs in and closes it;
 //  - then (and every 6 hours) the profile is opened invisibly, YouTube and Twitch are visited
 //    (so the session is renewed like in a real browser) and the cookies are read through Edge's
@@ -12,22 +13,29 @@ const fs = require('fs');
 const path = require('path');
 
 const EDGE = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(p => fs.existsSync(p));
-const PROFILE = path.join(__dirname, 'browser-profile');
-const YT_COOKIES = path.join(__dirname, '..', 'YouTube', 'cookies.txt');
-const TW_COOKIES = path.join(__dirname, 'twitch-cookies.txt');
-const STATE = path.join(__dirname, 'accounts.json');
 const DEBUG_PORT = 9341;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+let log = () => { };
+let onChange = () => { };
+function init(opts) { log = opts.log || log; onChange = opts.onChange || onChange; }
+
+// only one invisible Edge at a time (same DevTools port for every profile)
+let lock = Promise.resolve();
+
+// accounts of one profile: dir = the profile's folder, id = its identifier (passed to onChange)
+function createAccounts(dir, id) {
+const PROFILE = path.join(dir, 'browser-profile');
+const YT_COOKIES = path.join(dir, 'yt-cookies.txt');
+const TW_COOKIES = path.join(dir, 'twitch-cookies.txt');
+const STATE = path.join(dir, 'accounts.json');
 
 let state = { lastRefresh: 0, youtube: null, twitch: null };
 try { state = { ...state, ...JSON.parse(fs.readFileSync(STATE, 'utf8')) }; } catch { }
 const saveState = () => { try { fs.writeFileSync(STATE, JSON.stringify(state, null, 2)); } catch { } };
+const changed = () => onChange(id);
 
-let log = () => { };
-let onChange = () => { };
-let loginProc = null, busy = null;
-
-function init(opts) { log = opts.log || log; onChange = opts.onChange || onChange; }
+let loginProc = null, busy = null, timer = null;
 
 // visible window for signing in (no DevTools: Google refuses sign-ins from "automated" browsers)
 function openLogin(service) {
@@ -45,8 +53,6 @@ function openLogin(service) {
   return { opened: true };
 }
 
-// only one Edge at a time on the profile (same folder and same port)
-let lock = Promise.resolve();
 function withHeadless(fn, onEvent) {
   const run = lock.then(() => headlessOnce(fn, onEvent));
   lock = run.catch(() => { });
@@ -114,7 +120,7 @@ async function refresh() {
       twitch: twToken ? { connected: true, login: twLogin, at: Date.now() } : null };
     saveState();
     log(`account: cookies updated (YouTube ${ytLogged ? 'connected' : 'not connected'}, Twitch ${twToken ? 'connected as ' + twLogin : 'not connected'})`);
-    onChange();
+    changed();
     if (twToken) updateTwitchFollows().catch(e => log('account: followed channels', e.message));   // afterwards, queued
     return status();
   })().finally(() => { busy = null; });
@@ -158,7 +164,7 @@ function updateTwitchFollows() {
     state.twFollows = { at: Date.now(), list: [...found.values()] };
     saveState();
     log(`account: ${found.size} followed channels on Twitch`);
-    onChange();
+    changed();
     return state.twFollows;
   })().finally(() => { followsBusy = null; });
   return followsBusy;
@@ -173,7 +179,7 @@ async function logout(service) {
   });
   if (service === 'twitch') { try { fs.unlinkSync(TW_COOKIES); } catch { } state.twitch = null; state.twFollows = null; }
   else { try { fs.unlinkSync(YT_COOKIES); } catch { } state.youtube = null; }
-  saveState(); onChange();
+  saveState(); changed();
   log('account: disconnected', service);
   return status();
 }
@@ -191,10 +197,16 @@ const twitchToken = () => {
 };
 
 // periodic renewal (only if the profile was used to connect at least one account)
-setInterval(() => {
+timer = setInterval(() => {
   if ((state.youtube && state.youtube.connected) || (state.twitch && state.twitch.connected)) {
     if (Date.now() - state.lastRefresh > 6 * 3600e3) refresh().catch(e => log('account: renewal', e.message));
   }
 }, 10 * 60e3);
 
-module.exports = { init, openLogin, refresh, logout, status, twitchToken, updateTwitchFollows, twitchFollowsCached, TW_COOKIES };
+// profile deleted: no more renewals
+const close = () => { clearInterval(timer); if (loginProc) try { loginProc.kill(); } catch { } };
+
+return { openLogin, refresh, logout, status, twitchToken, updateTwitchFollows, twitchFollowsCached, close, YT_COOKIES, TW_COOKIES, PROFILE };
+}
+
+module.exports = { init, createAccounts };
