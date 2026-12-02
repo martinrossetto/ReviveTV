@@ -1,13 +1,16 @@
 # Creates the HTTPS certificates for the ReviveTV app.
-#  - Local certificate authority (CA): created only once, valid for 10 years. It can sign ONLY
-#    192.168.x.x addresses (Name Constraints), so it cannot be used to impersonate
-#    internet websites even if its key were stolen.
+#  - Local certificate authority (CA): created only once, valid for 10 years. Its Name Constraints
+#    allow ONLY 192.168.x.x addresses: no domain names (the only one allowed is the reserved,
+#    non-existent "invalid") and no other IP addresses. So even if its key were stolen, it could
+#    not be used to impersonate an internet website. It can also only sign server certificates.
 #  - Server certificate: for the PC's current IP address, valid for 397 days.
 # Run this script again if the PC's IP address changes or when the certificate is about to expire,
 # then restart ReviveTV (Stop and Start).
+# -NewCA replaces the local CA (e.g. one made by an older version, which did not restrict domain
+# names): the phones then have to install the new certificate again.
 # Requires OpenSSL: it ships with Git for Windows (https://git-scm.com), or pass its path with -OpenSsl.
 
-param([string]$Ip, [string]$OpenSsl)
+param([string]$Ip, [string]$OpenSsl, [switch]$NewCA)
 
 $ErrorActionPreference = 'Stop'
 if (-not $OpenSsl) {
@@ -33,6 +36,22 @@ if (-not $Ip) {
 if ($Ip -notlike '192.168.*') { throw "PC IP address not found or outside the 192.168.x.x network: '$Ip'" }
 
 $caKey = Join-Path $dir 'ca.key'; $caCrt = Join-Path $dir 'ca.crt'
+# a CA made by an older version only restricted IP addresses: it could still sign domain names
+if (Test-Path $caCrt) {
+    $weak = -not ((& $openssl x509 -in $caCrt -noout -text) -match 'DNS:invalid')
+    if ($weak -and $NewCA) {
+        $old = Join-Path $dir ('old-ca-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        New-Item -ItemType Directory -Force $old | Out-Null
+        Get-ChildItem $dir -File -Filter 'ca.*' | Move-Item -Destination $old
+        Write-Host "Old local CA moved to $old"
+    } elseif ($weak) {
+        Write-Warning ("The local CA was made by an older version of ReviveTV: it only restricts IP addresses, so its key " +
+            "could also sign certificates for internet domain names. Run this script again with -NewCA to replace it, " +
+            "then install the new certificate on your phones and remove the old one.")
+    } elseif ($NewCA) {
+        Write-Host 'The local CA already restricts domain names: kept (delete App\certs\ca.* to create a new one anyway).'
+    }
+}
 if (-not (Test-Path $caCrt)) {
     $caCnf = Join-Path $dir 'ca.cnf'
     @"
@@ -41,18 +60,20 @@ distinguished_name = dn
 prompt = no
 x509_extensions = v3_ca
 [dn]
-CN = ReviveTV - local CA ($env:COMPUTERNAME)
+CN = ReviveTV - local CA ($env:COMPUTERNAME, $(Get-Date -Format 'yyyy-MM'))
 O = ReviveTV
 [v3_ca]
 basicConstraints = critical, CA:TRUE, pathlen:0
 keyUsage = critical, keyCertSign, cRLSign
+extendedKeyUsage = serverAuth
 subjectKeyIdentifier = hash
-nameConstraints = critical, permitted;IP:192.168.0.0/255.255.0.0
+nameConstraints = critical, permitted;IP:192.168.0.0/255.255.0.0, permitted;DNS:invalid
 "@ | Set-Content $caCnf -Encoding ASCII
     & $openssl ecparam -name prime256v1 -genkey -noout -out $caKey
     & $openssl req -x509 -new -key $caKey -sha256 -days 3650 -config $caCnf -out $caCrt
     if ($LASTEXITCODE) { throw 'CA creation failed' }
     Write-Host "Local certificate authority created: $caCrt"
+    Write-Host 'Install it on every phone from the app (Install as an app) and remove any older ReviveTV certificate.' -ForegroundColor Yellow
 }
 
 $key = Join-Path $dir 'server.key'; $csr = Join-Path $dir 'server.csr'; $crt = Join-Path $dir 'server.crt'; $cnf = Join-Path $dir 'server.cnf'
@@ -61,7 +82,8 @@ $key = Join-Path $dir 'server.key'; $csr = Join-Path $dir 'server.csr'; $crt = J
 distinguished_name = dn
 prompt = no
 [dn]
-CN = $Ip
+# not the IP address: with the CA's DNS constraint some checkers read a dotted CN as a domain name
+CN = ReviveTV server
 [ext]
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment

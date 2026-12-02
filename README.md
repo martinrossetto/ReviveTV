@@ -179,7 +179,8 @@ After changing it, stop and start ReviveTV.
 - **Twitch followed channels** are read from the *Following* page of the connected Edge profile
   (Twitch no longer exposes them to third-party apps), so the list can take a few seconds to load.
 - **Installable app only on 192.168.x.x networks.** The local certificate authority is restricted
-  to those addresses on purpose. On other networks the app still works over plain HTTP in the
+  to those addresses on purpose (and to no domain names at all, so even its key could not be used
+  to impersonate a real website). On other networks the app still works over plain HTTP in the
   browser, it just can't be installed.
 - **One encode per TV.** Every TV in SmartTV mode has its own ffmpeg conversion, so the CPU load
   adds up with each TV that is watching something (or showing the home screen).
@@ -192,6 +193,10 @@ After changing it, stop and start ReviveTV.
   (search for your model + "dmr.xml", or use any UPnP browser app to find it).
 - **The phone can't open the app** – the PC and the phone must be on the same network, and the
   Windows firewall must allow ports 8765/8766.
+- **Installed before December 2026?** The local certificate authority made by older versions
+  restricted IP addresses but not domain names. Run `AppCreate-Certificate.ps1 -NewCA` (or
+  `Install.ps1`, which offers it), restart ReviveTV, install the new certificate on your phones and
+  remove the old *ReviveTV - local CA* from them.
 - **The PC's address changed** – the HTTP app keeps working at the new address; for the installed
   app run `App\Create-Certificate.ps1` again. Better: give the PC a fixed address in your router.
 - **A YouTube video doesn't start** – run `Install.ps1` again to update yt-dlp.

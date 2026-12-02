@@ -128,7 +128,25 @@ else {
 
 # ------------------------------------------------------------------ HTTPS (installable phone app)
 Write-Step 'HTTPS certificate (to install the app on the phone)'
-if (Test-Path (Join-Path $app 'certs\server.crt')) { Write-Ok 'certificate already exists (run App\Create-Certificate.ps1 again if the PC''s address changes)' }
+$caFile = Join-Path $app 'certs\ca.crt'
+# a local CA made by an older version only restricted IP addresses (its key could also sign domain names)
+$caWeak = $false
+if (Test-Path $caFile) {
+    try {
+        $ca = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $caFile
+        $nc = $ca.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.30' }
+        $caWeak = -not ($nc -and [Text.Encoding]::ASCII.GetString($nc.RawData).Contains('invalid'))
+    } catch { }
+}
+if ($caWeak) {
+    Write-Warn 'the local certificate authority was made by an older version: it restricts IP addresses but not domain names.'
+    Write-Host '   Replacing it is safer; afterwards every phone has to install the new certificate again (Install as an app).'
+    if (Confirm-Choice 'Replace the local certificate authority now?' $false) {
+        try { & (Join-Path $app 'Create-Certificate.ps1') -NewCA; Write-Ok 'new certificate authority and certificate created: reinstall it on your phones' }
+        catch { Write-Warn "not replaced: $($_.Exception.Message)" }
+    } else { Write-Host '   You can do it later with: App\Create-Certificate.ps1 -NewCA' }
+}
+elseif (Test-Path (Join-Path $app 'certs\server.crt')) { Write-Ok 'certificate already exists (run App\Create-Certificate.ps1 again if the PC''s address changes)' }
 else {
     try { & (Join-Path $app 'Create-Certificate.ps1'); Write-Ok 'certificate created' }
     catch { Write-Warn "certificate not created: $($_.Exception.Message). The app still works over HTTP, but it cannot be installed as an app." }
