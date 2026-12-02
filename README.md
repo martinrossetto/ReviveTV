@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/app-screens.png" alt="ReviveTV phone app: home, Twitch and settings" width="900">
+  <img src="docs/app-screens.png" alt="ReviveTV phone app: profile picker, home and settings with profiles and TVs" width="900">
 </p>
 
 ---
@@ -51,6 +51,11 @@ native app.
 - Pause with a frozen frame and a blurred background
 - YouTube chapters and automatic sponsor skipping ([SponsorBlock](https://sponsor.ajay.app/))
 - Subtitles (including YouTube's automatic translation) and audio track selection
+
+<p align="center">
+  <img src="docs/tv-home.jpg" alt="The ReviveTV home screen on a 2010 Sony Bravia: clock, weather, the profile at the top right and a suggestion card" width="760"><br>
+  <sub>The home screen on the development TV, a 2010 Sony Bravia (Italian locale; profile name and city blurred).</sub>
+</p>
 
 **Profiles and multiple TVs**
 
