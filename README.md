@@ -172,11 +172,32 @@ After changing it, stop and start ReviveTV.
 
 ## How it works
 
+```mermaid
+flowchart LR
+    phone["📱 Phone<br/>web app"]
+
+    subgraph pc["💻 Windows PC · Node.js server"]
+        direction LR
+        src["Sources<br/>YouTube, Twitch via yt-dlp<br/>Pluto TV API · local files"]
+        ff["ffmpeg<br/>MPEG-2 + AC3<br/>one process per piece"]
+        sp["Splicer<br/>rewrites SCR / PTS<br/>cuts at GOPs"]
+        src --> ff --> sp
+    end
+
+    tv["📺 Old TV<br/>DLNA renderer"]
+
+    phone -- "HTTP" --> src
+    pc -. "play URL (once)" .-> tv
+    sp == "endless stream" ==> tv
+
+    classDef accent stroke:#7c8cff,stroke-width:3px
+    class sp accent
 ```
- Phone (web app) ──HTTP/HTTPS──▶  PC: Node.js server  ──SOAP (UPnP AVTransport)──▶  TV
-                                   │  yt-dlp / APIs → ffmpeg → MPEG-2 + AC3       ▲
-                                   └──────────── one continuous MPEG-PS stream ────┘
-```
+
+The TV is told to play a URL only once (discovered via SSDP, controlled via UPnP `AVTransport`).
+Everything after that – home screen, "coming up" card, videos, pause screen – is a separate ffmpeg
+output in the same format, stitched into that single stream by the splicer, so the TV never stops
+or falls back to its own menu.
 
 | Path | Contents |
 |---|---|
