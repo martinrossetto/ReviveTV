@@ -13,6 +13,7 @@
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6">
   <img alt="Node.js" src="https://img.shields.io/badge/node-%E2%89%A5%2022-339933">
   <img alt="License" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue">
+  <a href="https://www.paypal.com/paypalme/martinrossetto"><img alt="Donate with PayPal" src="https://img.shields.io/badge/donate-PayPal-00457C?logo=paypal&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -246,6 +247,12 @@ or falls back to its own menu.
 photos), the TV list and certificates live in the project folder and are excluded from git (see `.gitignore`). The only external services
 contacted are the video sources themselves, [Open-Meteo](https://open-meteo.com/) for the weather
 and SponsorBlock for the segments to skip.
+
+## Support the project
+
+ReviveTV is free for personal use. If it gave your old TV a second life and you'd like to say
+thanks, you can [buy me a coffee on PayPal](https://www.paypal.com/paypalme/martinrossetto) ☕ – it's completely optional, and reporting
+how it works on your TV (see [Tested TVs](#tested-tvs)) helps just as much.
 
 ## Disclaimer
 
