@@ -114,6 +114,7 @@ class Splicer extends EventEmitter {
     this.startPts = null;       // first clock of the stream: "zero" for the TV
     this.firstWriteAt = 0;
     this.tvSec = 0; this.tvPlaying = false; this.playingSince = 0;
+    this.tvEst = 0; this.tvAt = 0; this.rate = null;
     this.blocked = false; this.closed = false; this.timer = null;
     this.gop = []; this.gopBytes = 0;   // last GOP sent (to capture the last frame)
     this.lastVPts = null;               // clock of the last video frame sent
@@ -125,17 +126,43 @@ class Splicer extends EventEmitter {
     sock.on('close', onClose); sock.on('error', onClose);
   }
 
-  // TV position (seconds since the start of the stream) and whether it is playing
+  // TV position (seconds since the start of the stream) and whether it is playing.
+  // It is read once a second: used as it is, it lags up to 1 s behind, so the splicer thinks the
+  // TV has more data than it really has and now and then lets it run dry (half-second freezes;
+  // measured: 2 in 7 minutes). So the estimate moves on with the clock between two readings and
+  // is corrected by the TV's value: it always stays between "sec" and "sec + 1".
   setTv(sec, playing) {
-    if (playing && !this.tvPlaying) this.playingSince = Date.now();
-    this.tvPlaying = playing; this.tvSec = sec || 0;
+    const now = Date.now();
+    sec = sec || 0;
+    if (playing && !this.tvPlaying) this.playingSince = now;
+    if (playing && this.tvPlaying && this.tvAt) {
+      const est = this.tvEst + (now - this.tvAt) / 1000;
+      this.tvEst = Math.min(Math.max(est, sec), sec + 0.99);
+    } else this.tvEst = sec;
+    this.tvAt = now;
+    this.tvPlaying = playing; this.tvSec = sec;
+    this._trackRate(sec, playing, now);
     this.pump();
   }
   // stream seconds already seen by the TV (estimate)
   tvPosition() {
     if (!this.tvPlaying) return this.tvSec;
     if (this.tvSec === 0 && Date.now() - this.playingSince > 5000) return (Date.now() - this.playingSince) / 1000;
-    return this.tvSec;
+    return this.tvEst + Math.min(1.5, (Date.now() - (this.tvAt || Date.now())) / 1000);
+  }
+  // diagnostics: every 5 minutes of continuous playback, how fast the TV moves compared to the
+  // clock. Below 99.5% the TV is stalling (the stream reaches it too late).
+  _trackRate(sec, playing, now) {
+    const r = this.rate;
+    if (!playing || !r || sec < r.sec || sec - r.sec > (now - r.at) / 1000 + 5) {   // pause, seek or restart
+      this.rate = playing ? { sec, at: now, logged: now } : null;
+      return;
+    }
+    if (now - r.logged < 300e3) return;
+    r.logged = now;
+    const wall = (now - r.at) / 1000, ratio = (sec - r.sec) / wall;
+    this.log(`SmartTV: TV playback rate ${(ratio * 100).toFixed(1)}% of real time over ${Math.round(wall)} s` +
+      (ratio < 0.995 ? ` (about ${(wall - (sec - r.sec)).toFixed(1)} s of stalls)` : ''));
   }
   // stream seconds already sent to the TV
   sentSec() { return this.startPts == null ? 0 : (this.lastPts - this.startPts) / HZ; }
