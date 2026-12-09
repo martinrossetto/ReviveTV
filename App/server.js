@@ -1878,9 +1878,14 @@ async function sessionPlayIn(item, t = 0, withCard = true, opts = {}) {
   return { ok: true };
 }
 
+// point of the video on air (or paused) to resume from if the TV reconnects. It must be read BEFORE
+// the stream closes: afterwards the TV position starts again from zero and the video would restart
+// from the beginning of the current piece instead of from where it was.
+const resumePos = () => session.paused ? session.paused.pos : session.item && !session.item.live && session.splicer ? sessionPosition() : null;
+
 function attachSession(req) {
   const sock = req.socket;
-  if (session.splicer) { const old = session.splicer; session.splicer = null; old.close('reconnection'); }
+  if (session.splicer) { session.lastPos = resumePos(); const old = session.splicer; session.splicer = null; old.close('reconnection'); }
   sock.write(streamHeaders());
   const sp = new Splicer(sock, { ffmpeg: FFMPEG, log, leadSec: 2.5, initialLeadSec: 12 });
   session.splicer = sp;
@@ -1926,6 +1931,7 @@ function attachSession(req) {
   });
   sp.on('closed', reason => {
     if (session.splicer === sp) {
+      session.lastPos = resumePos();
       session.splicer = null; session.closedAt = Date.now();
       session.lastKind = session.item ? 'item' : 'home';
       log('SmartTV: stream closed (' + reason + '), on air was:', session.lastKind);
@@ -1934,7 +1940,11 @@ function attachSession(req) {
   // what to send: video requested before the connection, current video (resumes where it was) or home
   if (session.pending) { const p = session.pending; session.pending = null; sessionPlay(p.item, p.t, true, p.opts || {}).catch(e => log('start', e.message)); }
   else if (session.loading) { const l = session.loading; sessionPlay(l, l.t0 || 0, true).catch(e => log('start', e.message)); }
-  else if (session.item && !session.item.live) { const it = session.item; sessionPlay(it, sessionPosition(), false).catch(() => goHome()); }
+  else if (session.item && !session.item.live) {
+    const it = session.item, at = session.lastPos != null ? session.lastPos : it.t0 || 0;
+    log(`SmartTV: the TV reconnected, resuming the video from ${fmtT(at)}`);
+    sessionPlay(it, at, false).catch(() => goHome());
+  }
   else if (session.item) sessionPlay(session.item, 0, false).catch(() => goHome());
   else sp.setNext(homeArgsT(), { kind: 'home' });
 }
